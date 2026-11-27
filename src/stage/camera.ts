@@ -84,7 +84,14 @@ export class Camera {
         // WebGPU's [0, 1] depth range
         this.threeCamera.coordinateSystem = THREE.WebGPUCoordinateSystem;
         this.threeCamera.updateProjectionMatrix();
-        this.threeCamera.position.set(0, 1800, 12000).multiplyScalar(constants.domainX / 12800);
+        if (constants.hurricane) {
+            this.threeCamera.far = 2 * constants.domainX;
+            this.threeCamera.position.set(0, 0.59 * constants.domainX, 0.13 * constants.domainX);
+            this.pitch = -78;
+            this.threeCamera.updateProjectionMatrix();
+        } else {
+            this.threeCamera.position.set(0, 1800, 12000).multiplyScalar(constants.domainX / 12800);
+        }
         this.moveSpeed *= constants.domainX / 12800;
 
         // capture, so a GUI element can't hide a keyup
@@ -231,9 +238,11 @@ export class Camera {
             position.addScaledVector(this.moveDir.normalize(), this.moveSpeed * speedMultiplier * Math.min(deltaTime, MAX_MOVE_STEP_MS));
         }
 
-        position.x = THREE.MathUtils.clamp(position.x, -WORLD_LIMIT_XZ, WORLD_LIMIT_XZ);
-        position.y = THREE.MathUtils.clamp(position.y, MIN_HEIGHT, MAX_HEIGHT);
-        position.z = THREE.MathUtils.clamp(position.z, -WORLD_LIMIT_XZ, WORLD_LIMIT_XZ);
+        const horizontalLimit = constants.hurricane ? 0.65 * constants.domainX : WORLD_LIMIT_XZ;
+        const heightLimit = constants.hurricane ? constants.domainX : MAX_HEIGHT;
+        position.x = THREE.MathUtils.clamp(position.x, -horizontalLimit, horizontalLimit);
+        position.y = THREE.MathUtils.clamp(position.y, MIN_HEIGHT, heightLimit);
+        position.z = THREE.MathUtils.clamp(position.z, -horizontalLimit, horizontalLimit);
     }
 
     onFrame(deltaTime: number) {

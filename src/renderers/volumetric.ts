@@ -32,7 +32,8 @@ export const qualityPresets: Record<string, Quality> = {
 // The numbers match the cases in debugMarch() (raymarch.fs.wgsl)
 const DEBUG_VIEWS: Record<string, number> = {
     off: 0, density: 1, temperature: 2, velocity: 3, vorticity: 4, obstacles: 5, bricks: 6,
-    'dust density': 7, 'dust velocity': 8, 'vertical rotation': 9, 'swirling strength': 10
+    'dust density': 7, 'dust velocity': 8, 'vertical rotation': 9, 'swirling strength': 10,
+    'low-level wind': 11
 };
 
 // Starting scale and max value for debug views
@@ -45,13 +46,14 @@ const DEBUG_SCALES: Record<string, { value: number, max: number, unit: string }>
     'dust density': { value: 0.02, max: 0.2, unit: 'kg/m3' },
     'dust velocity': { value: 5, max: 50, unit: 'm/s' },
     'vertical rotation': { value: 0.05, max: 0.5, unit: '1/s' },
-    'swirling strength': { value: 0.03, max: 0.2, unit: '1/s' }
+    'swirling strength': { value: 0.03, max: 0.2, unit: '1/s' },
+    'low-level wind': { value: 35, max: 80, unit: 'm/s' }
 };
 
 const VOLUME_FORMAT: GPUTextureFormat = "rgba16float";
 const PARAMS_SIZE = 112; // RaymarchParams in raymarch.fs.wgsl
 const CLOUD_DEPTH_FORMAT: GPUTextureFormat = "r32float";
-const NO_HIT_DEPTH = 100000; // meters, must match noHitDepth in raymarch.fs.wgsl
+const NO_HIT_DEPTH = shaders.constants.hurricane ? 1000000 : 100000;
 
 const { gridX, gridY, gridZ, brickSize } = shaders.constants;
 const BRICK_DIMS: [number, number, number] = [gridX / brickSize, gridY / brickSize, gridZ / brickSize];
@@ -68,7 +70,7 @@ export class VolumetricRenderer extends renderer.Renderer {
         ambientColor: [0.5, 0.6, 0.78],
         ambientIntensity: 0.5,
         phaseG: 0.3,            // Henyey-Greenstein: 0 scatters evenly, near 1 mostly forward
-        extinction: 0.0025      // 1/m per g/kg of qc + qr
+        extinction: shaders.constants.hurricane ? 0.00035 : 0.0025
     };
     shadowDistance = 6000;      // meters
     brickSkipping = true;
@@ -85,8 +87,8 @@ export class VolumetricRenderer extends renderer.Renderer {
         blend: 0.1,
         clampHistory: true
     };
-    debugView = 'off';
-    debugScale = 1;
+    debugView = shaders.constants.hurricane ? 'low-level wind' : 'off';
+    debugScale = shaders.constants.hurricane ? DEBUG_SCALES['low-level wind'].value : 1;
     debugBoost = false;         // density view: makes faint cloud visible
 
     private raymarchPipeline: GPURenderPipeline;
@@ -273,9 +275,11 @@ export class VolumetricRenderer extends renderer.Renderer {
         scattering.add(this.multipleScattering, 'eccentricity', 0, 1, 0.01);
 
         const debug = (inspection ?? folder).addFolder('Diagnostic view');
-        debug.add({ focus: () => this.focusRotation() }, 'focus').name('Focus rotation');
-        debug.add({ focus: () => this.focusRotation(true) }, 'focus').name('Focus under cloud');
-        const view = debug.add(this, 'debugView', {
+        if (!shaders.constants.hurricane) {
+            debug.add({ focus: () => this.focusRotation() }, 'focus').name('Focus rotation');
+            debug.add({ focus: () => this.focusRotation(true) }, 'focus').name('Focus under cloud');
+        }
+        const views: Record<string, string> = {
             'Cloud rendering': 'off',
             'Cloud water': 'density',
             'Temperature anomaly': 'temperature',
@@ -287,7 +291,9 @@ export class VolumetricRenderer extends renderer.Renderer {
             'Dust velocity': 'dust velocity',
             'Vertical rotation': 'vertical rotation',
             'Swirling strength': 'swirling strength'
-        }).name('Show');
+        };
+        if (shaders.constants.hurricane) views['Low-level wind'] = 'low-level wind';
+        const view = debug.add(this, 'debugView', views).name('Show');
         const explanation = help(debug, '');
         const boost = debug.add(this, 'debugBoost').name('boost faint cloud');
         const scale = debug.add(this, 'debugScale', 0, 1);
@@ -302,13 +308,17 @@ export class VolumetricRenderer extends renderer.Renderer {
             'dust density': 'Grid-based dust mass per volume. The separate dots are visualization tracers.',
             'dust velocity': 'Velocity of the dust fluid, including drag from air. It can differ from air velocity.',
             'vertical rotation': 'Signed rotation about the vertical axis. This isolates vertical spin from horizontal rolls.',
-            'swirling strength': 'Local swirling strength filters out pure shear. Look for a compact, persistent column near the floor.'
+            'swirling strength': 'Local swirling strength filters out pure shear. Look for a compact, persistent column near the floor.',
+            'low-level wind': 'Arrows show horizontal wind direction in the lowest air layer. The color changes from dark blue to gold as wind speed increases.'
         };
         help(debug, 'Focus buttons work once storm tracking detects rotation. Drag the scene to look around; WASD moves, Q/E moves vertically, Shift moves faster.');
         const showScale = () => {
             explanation.textContent = explanations[this.debugView];
             const name = this.debugView === 'density' && this.debugBoost ? 'densityBoosted' : this.debugView;
-            const preset = DEBUG_SCALES[name];
+            const rotation = ['vorticity', 'vertical rotation', 'swirling strength'].includes(name);
+            const preset = shaders.constants.hurricane && rotation
+                ? { value: 0.0008, max: 0.01, unit: '1/s' }
+                : DEBUG_SCALES[name];
             boost.show(this.debugView === 'density');
             scale.show(preset !== undefined);
             if (preset) {
@@ -595,6 +605,7 @@ export class VolumetricRenderer extends renderer.Renderer {
         profiler?.resolve(encoder);
         device.queue.submit([encoder.finish()]);
         solver.storm.observe(fields, this.stage.weather.atmosphereBuffer);
+        void solver.hurricane?.observe(fields);
         profiler?.afterSubmit();
     }
 }

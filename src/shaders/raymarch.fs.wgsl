@@ -44,7 +44,7 @@ const boostDepth = 500.0;               // boosted density view
 const brickDims = gridDims / ${brickSize};
 const brickWorldSize = cellSize * f32(${brickSize});
 
-const noHitDepth = 100000.0;
+const noHitDepth = select(100000.0, 1000000.0, ${hurricane} != 0);
 
 // MATERIAL
 // ========
@@ -171,9 +171,13 @@ struct MarchResult {
     depth: f32
 }
 
+fn rayCellLength(dir: vec3f) -> f32 {
+    return select(cellSize.x, 1.0 / length(dir / cellSize), ${hurricane} != 0);
+}
+
 fn march(origin: vec3f, dir: vec3f, tStart: f32, tEnd: f32, jitter: f32) -> MarchResult {
     // StepSize becomes larger if we can't reach the end
-    let stepSize = max(params.stepCells * cellSize.x, (tEnd - tStart) / f32(params.maxSteps));
+    let stepSize = max(params.stepCells * rayCellLength(dir), (tEnd - tStart) / f32(params.maxSteps));
     let invDir = safeInverse(dir);
 
     let cosTheta = dot(dir, params.sunDir);
@@ -275,7 +279,7 @@ fn horizontalRotationAt(uvw: vec3f) -> vec2f {
 
 // Unlit, half a cell per step, unaffected by quality settings
 fn debugMarch(origin: vec3f, dir: vec3f, tStart: f32, tEnd: f32) -> vec4f {
-    let stepSize = 0.5 * cellSize.x;
+    let stepSize = 0.5 * rayCellLength(dir);
     var color = vec3f(0.0);
     var transmittance = 1.0;
     var t = tStart;
@@ -368,6 +372,31 @@ struct RaymarchOutput {
     @location(1) depth: f32
 }
 
+fn oceanWindMap(world: vec3f) -> vec4f {
+    let uvw = (world - domainMin) / domainSize;
+    let speed = length(velocityAt(uvw).xz);
+    let amount = clamp(speed / params.debugScale, 0.0, 1.0);
+    let cool = mix(vec3f(0.015, 0.04, 0.075), vec3f(0.04, 0.32, 0.52), smoothstep(0.0, 0.65, amount));
+    let color = mix(cool, vec3f(0.95, 0.43, 0.11), smoothstep(0.55, 1.0, amount));
+
+    let spacing = 16000.0;
+    let tile = floor(world.xz / spacing);
+    let center = (tile + vec2f(0.5)) * spacing;
+    let arrowUv = vec3f(center.x, world.y, center.y);
+    let wind = velocityAt((arrowUv - domainMin) / domainSize).xz;
+    let windSpeed = length(wind);
+    let direction = wind / max(windSpeed, 1e-4);
+    let offset = (world.xz - center) / spacing;
+    let along = dot(offset, direction);
+    let across = abs(dot(offset, vec2f(-direction.y, direction.x)));
+    let tip = 0.30;
+    let shaft = (1.0 - smoothstep(0.016, 0.043, across)) * step(abs(along), tip);
+    let head = (1.0 - smoothstep(0.019, 0.050, abs(across - (tip - along) * 0.75)))
+        * step(0.10, along) * step(along, tip);
+    let arrow = max(shaft, head) * smoothstep(0.7, 3.0, windSpeed);
+    return vec4f(mix(color, vec3f(0.8, 0.91, 1.0), 0.9 * arrow), 0);
+}
+
 @fragment
 fn main(@builtin(position) fragCoord: vec4f) -> RaymarchOutput {
     let fullSize = vec2i(textureDimensions(sceneDepth));
@@ -383,6 +412,13 @@ fn main(@builtin(position) fragCoord: vec4f) -> RaymarchOutput {
     let dir = normalize(farPoint.xyz / farPoint.w - origin);
 
     var hit = intersectDomain(origin, dir);
+    if (params.debugView == 11u) {
+        let distance = (0.5 * cellSize.y - origin.y) * safeInverse(dir).y;
+        if (distance >= hit.x && distance <= hit.y) {
+            return RaymarchOutput(oceanWindMap(origin + dir * distance), distance);
+        }
+        return RaymarchOutput(vec4f(0.0, 0.0, 0.0, 1.0), noHitDepth);
+    }
 
     // stop at opaque scene geometry
     let depth = textureLoad(sceneDepth, pixel, 0);

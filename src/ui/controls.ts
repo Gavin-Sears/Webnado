@@ -40,6 +40,15 @@ export function buildControls(stage: Stage, renderer: VolumetricRenderer) {
     void buildWeatherSelection(run, stage.weather);
     run.add(stage.solver, 'paused').name('Pause').listen();
     run.add(stage.solver, 'reset').name('Reset');
+    if (stage.solver.hurricane) {
+        const { hurricane } = stage.solver;
+        const measurements = run.addFolder('Hurricane measurements');
+        measurements.add(hurricane, 'elapsed').name('Simulated time (s)').listen().disable();
+        measurements.add(hurricane, 'ringWind').name('Ring wind (m/s)').listen().disable();
+        measurements.add(hurricane, 'windRadiusKm').name('Peak wind radius (km)').listen().disable();
+        measurements.add(hurricane, 'inflow').name('Inflow (m/s)').listen().disable();
+        help(measurements, `Winds are sampled at rings 10–120 km from the original center, ${Math.round(hurricane.windHeight)} m above the ocean.`);
+    }
 
     const hints = { visible: false };
     advanced.add(hints, 'visible').name('Show explanations').onChange((visible: boolean) => {
@@ -78,7 +87,8 @@ export function buildControls(stage: Stage, renderer: VolumetricRenderer) {
         location.assign(url.href);
     };
     grid.add(settings, 'res', Object.keys(resolutions)).name('Grid resolution').onChange((value: string) => reload('res', value));
-    grid.add(settings, 'domain', Object.keys(domains)).name('Domain size').onChange((value: string) => reload('domain', value));
+    const domainChoices = constants.hurricane ? ['hurricane'] : Object.keys(domains).filter(name => name !== 'hurricane');
+    grid.add(settings, 'domain', domainChoices).name('Domain size').onChange((value: string) => reload('domain', value));
     help(grid, 'Local: 3.2 × 1.6 × 3.2 km. Storm: 12.8 × 6.4 × 12.8 km. Full storm: 64 × 18 × 64 km. Storm focus: 32 × 18 × 32 km.');
     grid.add(settings, 'precision', { '16 bit': '16', '32 bit': '32' }).name('Velocity precision').onChange((value: string) => reload('precision', value));
     grid.add(settings, 'state', { '16 bit': '16', '32 bit': '32' }).name('Scalar precision').onChange((value: string) => reload('state', value));

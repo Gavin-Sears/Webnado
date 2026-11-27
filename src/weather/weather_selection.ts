@@ -2,14 +2,15 @@ import type GUI from 'lil-gui';
 import type { WeatherData } from './noaa_loader';
 import { help } from '../ui/help';
 
-export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding', resolution: string, manifest = '') {
+export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane', resolution: string, input = '') {
     // Start clean so settings from a different experiment cannot leak into a case.
     const url = new URL(location.pathname, location.origin);
     if (new URLSearchParams(location.search).has('profile')) url.searchParams.set('profile', '');
     const settings: Record<string, string> = mode === 'sounding'
         ? { res: resolution, domain: 'local' }
         : { case: mode, res: resolution, domain: 'storm-focus', precision: '32', state: '32', projection: 'anelastic', tke: 'deardorff' };
-    if (mode === 'hrrr') Object.assign(settings, { weather: manifest, terrain: 'flat', follow: '1' });
+    if (mode === 'hrrr') Object.assign(settings, { weather: input, terrain: 'flat', follow: '1' });
+    if (mode === 'hurricane') Object.assign(settings, { domain: 'hurricane', ocean: input === 'hurricane-cool' ? 'cool' : 'warm' });
     if (mode === 'elreno') {
         Object.assign(settings, { frame: 'bunkers', lift: '10', duration: '1200', state: '16', tke: 'legacy' });
     }
@@ -40,24 +41,32 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
     }
     choices['El Reno · May 24, 2011 (triggered)'] = 'elreno';
     choices['Sounding'] = 'sounding';
+    choices['Hurricane · warm ocean (30 °C)'] = 'hurricane-warm';
+    choices['Hurricane · cool ocean (23 °C)'] = 'hurricane-cool';
+    const hurricaneDescription = 'Idealized tropical atmosphere with a weak starting vortex. The ocean exchanges heat, moisture, and momentum with the air.';
+    descriptions.set('hurricane-warm', hurricaneDescription);
+    descriptions.set('hurricane-cool', hurricaneDescription);
     descriptions.set('elreno', 'Idealized El Reno sounding experiment. A nonrotating updraft starts the storm for 20 simulated minutes, then fades. This is not weather-only replay.');
     descriptions.set('sounding', 'Explore any location with a vertical sounding from Open-Meteo, or try the local thermal and shear experiments. This does not import an existing 3D storm.');
     const current = new URLSearchParams(location.search);
     state.case = current.get('case') === 'hrrr' ? current.get('weather') ?? ''
-        : current.get('case') === 'elreno' ? 'elreno' : 'sounding';
+        : current.get('case') === 'elreno' ? 'elreno'
+        : current.get('case') === 'hurricane' ? (current.get('ocean') === 'cool' ? 'hurricane-cool' : 'hurricane-warm')
+        : 'sounding';
     if (state.case && !Object.values(choices).includes(state.case)) {
         choices['Current custom 3D weather'] = state.case;
     }
     state.resolution = current.has('case') && current.has('res') ? current.get('res')! : 'medium';
-    if (!['medium', 'high'].includes(state.resolution)) state.resolution = 'medium';
+    if (!['low', 'medium', 'high'].includes(state.resolution)) state.resolution = 'medium';
     const updateDescription = () => {
         description.textContent = descriptions.get(state.case) ?? 'Custom 3D HRRR weather. The outcome depends on the supplied weather and grid.';
     };
     folder.add(state, 'case', choices).name('Case').onChange(updateDescription);
-    folder.add(state, 'resolution', { Medium: 'medium', High: 'high' }).name('Simulation grid');
+    folder.add(state, 'resolution', { Low: 'low', Medium: 'medium', High: 'high' }).name('Simulation grid');
     help(folder, 'High matches the Iowa and Kansas research grid. Medium is cheaper and may evolve differently. Loading restarts the page.');
     const launch = folder.add({ load: () => {
-        const mode = state.case === 'elreno' || state.case === 'sounding' ? state.case : 'hrrr';
+        const mode = state.case.startsWith('hurricane-') ? 'hurricane'
+            : state.case === 'elreno' || state.case === 'sounding' ? state.case : 'hrrr';
         location.assign(experimentUrl(mode, state.resolution, state.case).href);
     } }, 'load').name('Load');
     launch.domElement.classList.add('control-primary');
@@ -67,7 +76,7 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
 
     const custom = gui.addFolder('Location');
     help(custom, 'Soundings work for other locations today. A full 3D HRRR storm needs prepared data or a connected weather service; choosing a tornado location alone does not recreate its tornado.');
-    if (weather.spatial || weather.scenario === 'elreno') {
+    if (weather.spatial || weather.scenario === 'elreno' || current.get('case') === 'hurricane') {
         custom.add({ open: () => location.assign(experimentUrl('sounding', 'medium').href) }, 'open').name('Open custom sounding mode');
     } else {
         custom.add(weather.site, 'latitude', -90, 90, 0.001).name('Latitude');

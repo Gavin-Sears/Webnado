@@ -147,6 +147,10 @@ export class WeatherData {
     // Location, date, UTC hour, and load. The dry buttons are a fixed column, so the wind can be seen on its own.
     buildGui(gui: GUI) {
         const folder = gui.addFolder("Weather");
+        if (constants.hurricane) {
+            folder.add(this, 'status').name('Atmosphere').disable();
+            return;
+        }
         if (this.spatial) {
             const description = {
                 source: this.spatial.manifest.forecastHours[0] ? 'HRRR model forecast' : 'HRRR model analysis',
