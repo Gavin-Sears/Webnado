@@ -46,7 +46,7 @@ export function buildSourceView(gui: GUI, weather: WeatherData, seconds: () => n
         });
         context.putImageData(pixels, 0, 0);
         const unit = state.field === 'cloud' ? 'g/kg' : state.field === 'temperature' ? 'K' : 'm/s';
-        caption.textContent = `HRRR model source | north up | ${time.toFixed(0)} s\n${state.field}: blue ${low.toFixed(2)} -> red ${high.toFixed(2)} ${unit}`;
+        caption.textContent = `${source.manifest.model ?? 'HRRR'} model source | north up | ${time.toFixed(0)} s\n${state.field}: blue ${low.toFixed(2)} -> red ${high.toFixed(2)} ${unit}`;
         caption.style.whiteSpace = 'pre-line';
     }
 }

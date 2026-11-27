@@ -37,13 +37,13 @@ export const domains = {
 } as const;
 const weatherQuery = new URLSearchParams(window.location.search);
 const weatherCase = weatherQuery.get('case');
-const hurricaneCase = weatherCase === 'hurricane';
+const hurricaneCase = weatherCase === 'hurricane' || weatherCase === 'hurricane-hindcast';
 const atmosphericCase = hurricaneCase || weatherCase === 'elreno' || weatherCase === 'hrrr';
 const requestedDomain = hurricaneCase ? 'hurricane' : weatherQuery.get('domain')
     ?? (atmosphericCase ? 'supercell' : 'storm');
 export const domainName = Object.hasOwn(domains, requestedDomain) ? requestedDomain as keyof typeof domains : 'storm';
 const [domainX, domainY, domainZ] = domains[domainName];
-const spatialCase = weatherQuery.get('case') === 'hrrr';
+const spatialCase = weatherCase === 'hrrr' || weatherCase === 'hurricane-hindcast';
 export const tkeModelName = (weatherQuery.get('tke') ?? (hurricaneCase ? 'deardorff' : 'legacy')) === 'deardorff'
     ? 'deardorff' : 'legacy';
 const scalarPrecision = weatherQuery.get('state') ?? (hurricaneCase ? '32' : '16');

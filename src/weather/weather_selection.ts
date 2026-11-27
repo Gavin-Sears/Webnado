@@ -2,7 +2,7 @@ import type GUI from 'lil-gui';
 import type { WeatherData } from './noaa_loader';
 import { help } from '../ui/help';
 
-export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane', resolution: string, input = '') {
+export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane' | 'hurricane-hindcast', resolution: string, input = '') {
     // Start clean so settings from a different experiment cannot leak into a case.
     const url = new URL(location.pathname, location.origin);
     if (new URLSearchParams(location.search).has('profile')) url.searchParams.set('profile', '');
@@ -11,6 +11,7 @@ export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane'
         : { case: mode, res: resolution, domain: 'storm-focus', precision: '32', state: '32', projection: 'anelastic', tke: 'deardorff' };
     if (mode === 'hrrr') Object.assign(settings, { weather: input, terrain: 'flat', follow: '1' });
     if (mode === 'hurricane') Object.assign(settings, { domain: 'hurricane', ocean: input === 'hurricane-cool' ? 'cool' : 'warm' });
+    if (mode === 'hurricane-hindcast') Object.assign(settings, { domain: 'hurricane', weather: input, terrain: 'flat' });
     if (mode === 'elreno') {
         Object.assign(settings, { frame: 'bunkers', lift: '10', duration: '1200', state: '16', tke: 'legacy' });
     }
@@ -49,12 +50,14 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
     descriptions.set('elreno', 'Idealized El Reno sounding experiment. A nonrotating updraft starts the storm for 20 simulated minutes, then fades. This is not weather-only replay.');
     descriptions.set('sounding', 'Explore any location with a vertical sounding from Open-Meteo, or try the local thermal and shear experiments. This does not import an existing 3D storm.');
     const current = new URLSearchParams(location.search);
-    state.case = current.get('case') === 'hrrr' ? current.get('weather') ?? ''
+    const hindcast = current.get('case') === 'hurricane-hindcast';
+    state.case = current.get('case') === 'hrrr' || hindcast ? current.get('weather') ?? ''
         : current.get('case') === 'elreno' ? 'elreno'
         : current.get('case') === 'hurricane' ? (current.get('ocean') === 'cool' ? 'hurricane-cool' : 'hurricane-warm')
         : 'sounding';
     if (state.case && !Object.values(choices).includes(state.case)) {
-        choices['Current custom 3D weather'] = state.case;
+        choices[hindcast ? 'Hurricane Ian · Sep 28, 2022 (GFS)' : 'Current custom 3D weather'] = state.case;
+        if (hindcast) descriptions.set(state.case, 'Archived GFS initialization and lateral boundaries for a six-hour Hurricane Ian comparison.');
     }
     state.resolution = current.has('case') && current.has('res') ? current.get('res')! : 'medium';
     if (!['low', 'medium', 'high'].includes(state.resolution)) state.resolution = 'medium';
@@ -65,7 +68,8 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
     folder.add(state, 'resolution', { Low: 'low', Medium: 'medium', High: 'high' }).name('Simulation grid');
     help(folder, 'High matches the Iowa and Kansas research grid. Medium is cheaper and may evolve differently. Loading restarts the page.');
     const launch = folder.add({ load: () => {
-        const mode = state.case.startsWith('hurricane-') ? 'hurricane'
+        const mode = hindcast && state.case === current.get('weather') ? 'hurricane-hindcast'
+            : state.case.startsWith('hurricane-') ? 'hurricane'
             : state.case === 'elreno' || state.case === 'sounding' ? state.case : 'hrrr';
         location.assign(experimentUrl(mode, state.resolution, state.case).href);
     } }, 'load').name('Load');

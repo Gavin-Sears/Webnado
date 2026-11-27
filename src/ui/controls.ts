@@ -58,7 +58,11 @@ export function buildControls(stage: Stage, renderer: VolumetricRenderer) {
     help(inspect, 'Colors show a diagnostic field, not a photograph of a tornado. Change the scale if a view becomes saturated.');
     renderer.buildGui(advanced, inspect);
     buildSourceView(inspect, stage.weather, () => stage.solver.storm.elapsed);
-    if (stage.solver.storm.enabled) {
+    if (constants.hurricane && stage.weather.spatial) {
+        const measurements = inspect.addFolder('Hindcast time');
+        measurements.add(stage.weather, 'validTime').name('Weather UTC').listen().disable();
+        measurements.add(stage.solver.storm, 'elapsed').name('Simulated time (s)').listen().disable();
+    } else if (stage.solver.storm.enabled) {
         const measurements = inspect.addFolder('Storm measurements');
         measurements.add(stage.solver.storm, 'elapsed').name('Time (s)').listen().disable();
         measurements.add(stage.solver.storm, 'rotatingWind').name('Ring wind (m/s)').listen().disable();

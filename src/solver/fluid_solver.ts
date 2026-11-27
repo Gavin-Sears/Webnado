@@ -83,7 +83,7 @@ export class FluidSolver {
     readonly dust: DustFluid;
     readonly warmRain: WarmRain;
     readonly storm = new StormExperiment();
-    readonly hurricane = constants.hurricane ? new HurricaneExperiment() : undefined;
+    readonly hurricane = constants.hurricane && !constants.spatialWeather ? new HurricaneExperiment() : undefined;
 
     private readonly pressure = new PingPong('pressure', 'r32float');
     private readonly divergence = createVolume('divergence', 'r32float');
@@ -167,7 +167,7 @@ export class FluidSolver {
 
     buildGui(gui: GUI) {
         const folder = gui.addFolder('Fluid solver');
-        const maxStep = this.hurricane ? 20 : this.storm.enabled ? 2 : 1;
+        const maxStep = constants.hurricane ? 20 : this.storm.enabled ? 2 : 1;
         folder.add(this, 'dt', 0.05, maxStep, 0.05).name('Time step (s)');
         folder.add(this, 'paused').name('Pause simulation').listen();
         const jacobi = folder.add(this, 'jacobiIterations', 1, 200, 1).name('Jacobi iterations').hide();
@@ -379,9 +379,9 @@ export class FluidSolver {
         this.storm.liftSpeed = 0;
         this.storm.liftDuration = 0;
         this.storm.balanceReference = false;
-        this.storm.followStorm = this.weather.spatial!.manifest.version >= 3 && this.weather.spatialFlat
+        this.storm.followStorm = !constants.hurricane && this.weather.spatial!.manifest.version >= 3 && this.weather.spatialFlat
             && new URLSearchParams(location.search).get('follow') === '1';
-        this.dt = 1;
+        this.dt = constants.hurricane ? Math.min(20, 0.075 * constants.domainY / constants.gridY) : 1;
         this.multigridCycles = 4;
         this.confinement = 0;
         this.dust.enabled = false;

@@ -1,5 +1,6 @@
 export interface SpatialWeatherManifest {
     version: number;
+    model?: 'GFS';
     state: string;
     bytes: number;
     sha256: string;

@@ -604,7 +604,9 @@ export class VolumetricRenderer extends renderer.Renderer {
 
         profiler?.resolve(encoder);
         device.queue.submit([encoder.finish()]);
-        solver.storm.observe(fields, this.stage.weather.atmosphereBuffer);
+        if (!shaders.constants.hurricane || !shaders.constants.spatialWeather) {
+            solver.storm.observe(fields, this.stage.weather.atmosphereBuffer);
+        }
         void solver.hurricane?.observe(fields);
         profiler?.afterSubmit();
     }

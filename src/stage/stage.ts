@@ -32,16 +32,19 @@ export class Stage {
         const site = DEFAULT_SITE;
         const camera = new Camera();
         const query = new URLSearchParams(location.search);
-        const atmosphericCase = ['elreno', 'hrrr', 'hurricane'].includes(query.get('case') ?? '');
+        const atmosphericCase = constants.spatialWeather || constants.hurricane || query.get('case') === 'elreno';
         const fields = new Fields(!atmosphericCase);
 
         const weather = new WeatherData(site);
         if (constants.spatialWeather) {
             const input = query.get('weather');
             if (!input) {
-                throw new Error('The HRRR experiment needs a spatial weather manifest URL (?weather=...).');
+                throw new Error('This experiment needs a spatial weather manifest URL (?weather=...).');
             }
             await weather.loadSpatial(input);
+            if (constants.hurricane && weather.spatial?.manifest.model !== 'GFS') {
+                throw new Error('Hurricane hindcasts need a GFS weather manifest with ocean temperatures.');
+            }
         }
 
         const gis = await GisTerrain.create(site);

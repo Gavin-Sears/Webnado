@@ -77,7 +77,7 @@ export class WeatherData {
         this.writeSpatialTime(0);
         this.scenario = 'hrrr';
         Object.assign(this.site, spatial.manifest.center);
-        this.status = 'HRRR spatial experiment · no synthetic storm trigger · warm-rain physics only';
+        this.status = `${spatial.manifest.model ?? 'HRRR'} spatial experiment · warm-rain physics only`;
         this.refreshStatus();
     }
 
@@ -147,13 +147,13 @@ export class WeatherData {
     // Location, date, UTC hour, and load. The dry buttons are a fixed column, so the wind can be seen on its own.
     buildGui(gui: GUI) {
         const folder = gui.addFolder("Weather");
-        if (constants.hurricane) {
+        if (constants.hurricane && !this.spatial) {
             folder.add(this, 'status').name('Atmosphere').disable();
             return;
         }
         if (this.spatial) {
             const description = {
-                source: this.spatial.manifest.forecastHours[0] ? 'HRRR model forecast' : 'HRRR model analysis',
+                source: `${this.spatial.manifest.model ?? 'HRRR'} ${this.spatial.manifest.forecastHours[0] ? 'forecast' : 'analysis and forecast boundaries'}`,
                 physics: 'Warm rain; ice not evolved',
                 trigger: 'No synthetic storm trigger',
                 terrain: this.spatialFlat ? 'Flat comparison domain' : 'Voxelized HRRR terrain'

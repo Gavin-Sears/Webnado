@@ -265,7 +265,7 @@ fn atmosphericForces(@builtin(global_invocation_id) id: vec3u) {
         if (${hurricane} != 0) {
             let wind = centerVelocity(cell);
             force += hurricaneCoriolis * vec3f(-wind.z, 0, wind.x);
-            if (cell.y == 0) {
+            if (!spatialWeather && cell.y == 0) {
                 let horizontal = wind * vec3f(1, 0, 1);
                 let drag = 0.0015 * length(horizontal) / cellSize.y;
                 force -= horizontal * drag / (1.0 + parameters.dt * drag);
@@ -391,7 +391,7 @@ fn resetFields(@builtin(global_invocation_id) id: vec3u) {
             velocity[axis] = spatialFrame(vec3f(cell) + offset, 0u).wind[axis];
         }
     }
-    if (${hurricane} != 0) {
+    if (${hurricane} != 0 && !spatialWeather) {
         let world = domainMin + (vec3f(cell) + vec3f(0.5)) * cellSize;
         thermo = hurricaneSeed(cell);
         for (var axis = 0; axis < 3; axis += 2) {
@@ -411,8 +411,7 @@ fn resetFields(@builtin(global_invocation_id) id: vec3u) {
     textureStore(turbulenceOut, cell, vec4f(initialEnergy, 0, 0, 0));
 }
 
-fn oceanFlux(cell: vec3i, state: vec4f, air: AtmosphereSample, exner: f32) -> vec2f {
-    let oceanTemperature = f32(${oceanTemperature});
+fn oceanFlux(cell: vec3i, state: vec4f, air: AtmosphereSample, exner: f32, oceanTemperature: f32) -> vec2f {
     let oceanVapor = oceanSaturation(oceanTemperature, air.air.x);
     let airTemperature = (air.state.x + state.x) * exner;
     let airVapor = 0.001 * (air.state.y + state.y);
@@ -435,7 +434,15 @@ fn surfaceExchange(@builtin(global_invocation_id) id: vec3u) {
         let capacity = dryDensity * cellSize.y * vec2f(1004.0 * exner, 0.001);
         var flux: vec2f;
         if (${hurricane} != 0) {
-            flux = oceanFlux(cell, state, air, exner);
+            var oceanTemperature = f32(${oceanTemperature});
+            if (spatialWeather) {
+                let surface = spatialSurface(position);
+                oceanTemperature = select(0.0, surface.w / max(surface.z, 0.5), surface.z > 0.5);
+            }
+            flux = vec2f(0);
+            if (oceanTemperature >= 270.0) {
+                flux = oceanFlux(cell, state, air, exner, oceanTemperature);
+            }
         } else {
             let weatherFlux = spatialSurface(position);
             flux = vec2f(weatherFlux.y, weatherFlux.z / 2.5e6);

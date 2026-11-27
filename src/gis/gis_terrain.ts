@@ -17,7 +17,7 @@ function initialSource() {
     if (['flat', 'demo'].includes(scene)) {
         return scene;
     }
-    return ['elreno', 'hrrr', 'hurricane'].includes(query.get('case') ?? '') ? 'flat' : 'demo';
+    return constants.hurricane || ['elreno', 'hrrr'].includes(query.get('case') ?? '') ? 'flat' : 'demo';
 }
 
 // Draws terrain and buildings with Three.js into its own render target
