@@ -32,7 +32,7 @@ export class Stage {
         const site = DEFAULT_SITE;
         const camera = new Camera();
         const query = new URLSearchParams(location.search);
-        const atmosphericCase = ['elreno', 'hrrr'].includes(query.get('case') ?? '');
+        const atmosphericCase = ['elreno', 'hrrr', 'hurricane'].includes(query.get('case') ?? '');
         const fields = new Fields(!atmosphericCase);
 
         const weather = new WeatherData(site);
@@ -56,6 +56,8 @@ export class Stage {
         weather.onApplied = () => solver.reset();
         if (constants.spatialWeather) {
             solver.startSpatialExperiment();
+        } else if (constants.hurricane) {
+            solver.startHurricaneExperiment();
         } else if (atmosphericCase) {
             solver.startElRenoExperiment();
         } else {

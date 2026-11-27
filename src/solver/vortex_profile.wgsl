@@ -27,10 +27,11 @@ fn componentAt(world: vec3f, axis: i32) -> f32 {
 
 @compute @workgroup_size(128)
 fn main(@builtin(local_invocation_index) local: u32, @builtin(workgroup_id) group: vec3u) {
-    let radius = f32(group.x + 1u) * max(cellSize.x, cellSize.z);
+    let gridSpacing = max(cellSize.x, cellSize.z);
+    let radius = f32(group.x + 1u) * select(gridSpacing, center.w, center.w > 0.0);
     let edge = min(min(center.x - domainMin.x, -domainMin.x - center.x),
         min(center.z - domainMin.z, -domainMin.z - center.z));
-    let valid = radius <= 1500.0 && radius + max(cellSize.x, cellSize.z) < edge;
+    let valid = (center.w > 0.0 || radius <= 1500.0) && radius + gridSpacing < edge;
     var sample = vec4f(0);
     if (valid) {
         let angle = 6.28318530718 * f32(local) / 128.0;

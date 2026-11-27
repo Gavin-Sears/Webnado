@@ -33,8 +33,8 @@ export class VortexProfile {
         }
     });
 
-    async measure(fields: Fields, position: number[]): Promise<VortexRing[]> {
-        device.queue.writeBuffer(this.center, 0, new Float32Array([...position, 0]));
+    async measure(fields: Fields, position: number[], spacing = 0): Promise<VortexRing[]> {
+        device.queue.writeBuffer(this.center, 0, new Float32Array([...position, spacing]));
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginComputePass();
         pass.setPipeline(this.pipeline);

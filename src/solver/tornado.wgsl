@@ -262,6 +262,15 @@ fn atmosphericForces(@builtin(global_invocation_id) id: vec3u) {
                 force -= wind * rate / (1.0 + parameters.dt * rate);
             }
         }
+        if (${hurricane} != 0) {
+            let wind = centerVelocity(cell);
+            force += hurricaneCoriolis * vec3f(-wind.z, 0, wind.x);
+            if (cell.y == 0) {
+                let horizontal = wind * vec3f(1, 0, 1);
+                let drag = 0.0015 * length(horizontal) / cellSize.y;
+                force -= horizontal * drag / (1.0 + parameters.dt * drag);
+            }
+        }
     }
     textureStore(forceOut, cell, vec4f(force, 0));
 }
@@ -332,6 +341,35 @@ fn mixThermo(@builtin(global_invocation_id) id: vec3u) {
     textureStore(thermoOut, cell, state);
 }
 
+const hurricaneRadius = 45000.0;
+const hurricaneWind = 17.0;
+const hurricaneWindHeight = 12000.0;
+const hurricaneCoriolis = 0.0000616; // 25 degrees north, with +Z pointing south.
+
+fn oceanSaturation(temperature: f32, pressure: f32) -> f32 {
+    let celsius = temperature - 273.15;
+    let vaporPressure = 611.2 * exp(17.67 * celsius / (celsius + 243.5));
+    return 0.622 * vaporPressure / (pressure - vaporPressure);
+}
+
+fn hurricaneSeed(cell: vec3i) -> vec4f {
+    let world = domainMin + (vec3f(cell) + vec3f(0.5)) * cellSize;
+    let radius = length(world.xz);
+    let r = radius / hurricaneRadius;
+    let decay = exp(1.0 - r - world.y / hurricaneWindHeight);
+    let air = background(f32(cell.y) + 0.5);
+    let moistRing = exp(-pow((r - 1.0) / 0.9, 2.0) - pow(world.y / 6500.0, 2.0));
+    let saturated = 1000.0 * oceanSaturation(air.air.y, air.air.x);
+    let vapor = moistRing * max(0.0, 0.96 * saturated - air.state.y);
+
+    // Approximate hydrostatic warm core for the seed's gradient wind.
+    let centrifugal = pow(hurricaneWind * decay, 2.0) * (0.5 * r + 0.25);
+    let coriolis = hurricaneCoriolis * hurricaneWind * hurricaneRadius * decay * (r + 1.0);
+    let buoyancy = (2.0 * centrifugal + coriolis) / hurricaneWindHeight;
+    let theta = air.state.x * (buoyancy / 9.80665 - 0.00061 * vapor);
+    return vec4f(theta, vapor, 0, 0);
+}
+
 @compute @workgroup_size(8, 8, 4)
 fn resetFields(@builtin(global_invocation_id) id: vec3u) {
     let cell = vec3i(id);
@@ -353,10 +391,34 @@ fn resetFields(@builtin(global_invocation_id) id: vec3u) {
             velocity[axis] = spatialFrame(vec3f(cell) + offset, 0u).wind[axis];
         }
     }
+    if (${hurricane} != 0) {
+        let world = domainMin + (vec3f(cell) + vec3f(0.5)) * cellSize;
+        thermo = hurricaneSeed(cell);
+        for (var axis = 0; axis < 3; axis += 2) {
+            var offset = vec3f(0);
+            offset[axis] = 0.5 * cellSize[axis];
+            let face = world - offset;
+            let scaledRadius = length(face.xz) / hurricaneRadius;
+            let speed = hurricaneWind * exp(1.0 - scaledRadius - face.y / hurricaneWindHeight)
+                * (1.0 - smoothstep(120000.0, 170000.0, length(face.xz)));
+            let tangent = vec3f(face.z, 0, -face.x) / hurricaneRadius;
+            velocity[axis] = speed * tangent[axis];
+        }
+    }
     textureStore(velocityOut, cell, vec4f(velocity, 0));
     textureStore(thermoOut, cell, thermo);
     textureStore(vorticityOut, cell, vec4f(0));
     textureStore(turbulenceOut, cell, vec4f(initialEnergy, 0, 0, 0));
+}
+
+fn oceanFlux(cell: vec3i, state: vec4f, air: AtmosphereSample, exner: f32) -> vec2f {
+    let oceanTemperature = f32(${oceanTemperature});
+    let oceanVapor = oceanSaturation(oceanTemperature, air.air.x);
+    let airTemperature = (air.state.x + state.x) * exner;
+    let airVapor = 0.001 * (air.state.y + state.y);
+    let wind = max(2.0, length(centerVelocity(cell).xz));
+    let exchange = air.air.z * 0.0012 * wind;
+    return exchange * vec2f(1004.0 * (oceanTemperature - airTemperature), oceanVapor - airVapor);
 }
 
 @compute @workgroup_size(8, 8, 4)
@@ -364,15 +426,21 @@ fn surfaceExchange(@builtin(global_invocation_id) id: vec3u) {
     let cell = vec3i(id);
     if (!inside(cell)) { return; }
     var state = textureLoad(thermoIn, cell, 0);
-    if (surfaceAir(cell)) {
+    if ((${hurricane} != 0 && cell.y == 0 && fluid(cell)) || (${hurricane} == 0 && surfaceAir(cell))) {
         let position = vec3f(cell) + vec3f(0.5);
-        let flux = spatialSurface(position);
         let air = background(position.y);
         let dryDensity = air.air.z / (1.0 + 0.001 * air.state.y);
         let exner = pow(air.air.x / 100000.0, 287.05 / 1004.0);
         // Positive source flux carries heat or moisture from the ground into the first air cell.
         let capacity = dryDensity * cellSize.y * vec2f(1004.0 * exner, 0.001);
-        let increment = parameters.dt * vec2f(flux.y, flux.z / 2.5e6);
+        var flux: vec2f;
+        if (${hurricane} != 0) {
+            flux = oceanFlux(cell, state, air, exner);
+        } else {
+            let weatherFlux = spatialSurface(position);
+            flux = vec2f(weatherFlux.y, weatherFlux.z / 2.5e6);
+        }
+        let increment = parameters.dt * flux;
         let index = id.x + u32(gridDims.x) * id.z;
         var pending = surfaceResidual[index].xy + increment;
         pending.y = max(pending.y, capacity.y * (-air.state.y - state.y));
