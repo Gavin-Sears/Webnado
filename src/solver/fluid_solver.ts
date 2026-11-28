@@ -95,7 +95,7 @@ export class FluidSolver {
     private readonly atmosphericForceView = this.atmosphericForce.createView();
     private readonly surfaceResiduals = [0, 1].map(index => device.createBuffer({
         label: `surface flux remainder ${index}`,
-        size: constants.spatialWeather ? constants.gridX * constants.gridZ * 16 : 16,
+        size: constants.spatialWeather || constants.hurricane ? constants.gridX * constants.gridZ * 16 : 16,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
     }));
     private surfaceResidualIndex = 0;
