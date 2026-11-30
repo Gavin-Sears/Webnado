@@ -152,7 +152,7 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
         try {
             weatherStatus.textContent = 'Requesting 3D weather…';
             const response = await fetch(new URL('jobs', api), { method: 'POST',
-                headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+                headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, initial: true }) });
             let job = await response.json();
             if (!response.ok) throw new Error(job.error ?? 'Weather request failed');
             while (job.status !== 'ready') {

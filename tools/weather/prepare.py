@@ -28,15 +28,16 @@ def validate(value):
             raise ValueError('Invalid comparison floor height')
     return result
 
-def identifier(settings):
-    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:24]
+def identifier(settings, *, frames=3):
+    metadata = dict(settings, frames=1) if frames == 1 else settings
+    return hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()[:24]
 
-def prepare(settings, output, progress=print):
+def prepare(settings, output, progress=print, *, frames=3):
     import numpy as np
     settings = validate(settings)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    target = output / identifier(settings)
+    target = output / identifier(settings, frames=frames)
     if (target / 'manifest.json').exists():
         return target
     if shutil.disk_usage(output).free < 8 * 1024**3:
@@ -44,7 +45,7 @@ def prepare(settings, output, progress=print):
     with tempfile.TemporaryDirectory(prefix='hrrr-', dir=output) as work:
         work = Path(work)
         snapshots = []
-        for lead in range(settings['forecast'], settings['forecast'] + 3):
+        for lead in range(settings['forecast'], settings['forecast'] + frames):
             progress(f'Extracting forecast hour {lead}; this can take several minutes')
             snapshot = work / f'forecast-{lead:02}.npz'
             command = [sys.executable, str(ROOT / 'export_hrrr.py'), '--date', settings['date'].replace('-', ''),
@@ -74,7 +75,7 @@ def add_initial_manifests(output):
     catalog_path = output / 'catalog.json'
     catalog = json.loads(catalog_path.read_text())
     for case in catalog:
-        if case.get('model') == 'GFS':
+        if case.get('model') == 'GFS' or case.get('initialManifest'):
             continue
         manifest_path = output / case['manifest']
         manifest = json.loads(manifest_path.read_text())
@@ -94,7 +95,8 @@ def add_initial_manifests(output):
         (manifest_path.parent / 'initial.bin').write_bytes(state)
         initial = dict(manifest, state='initial.bin', bytes=len(state), frames=1,
                        sha256=hashlib.sha256(state).hexdigest(),
-                       sources=manifest['sources'][:1], forecastHours=manifest['forecastHours'][:1])
+                       sources=manifest['sources'][:1], forecastHours=manifest['forecastHours'][:1],
+                       limitations=manifest['limitations'][:2] + ['The solver starts from one archived snapshot.'])
         destination = manifest_path.with_name('initial-manifest.json')
         destination.write_text(json.dumps(initial, indent=2), encoding='utf-8')
         case['initialManifest'] = destination.relative_to(output).as_posix()
@@ -113,7 +115,11 @@ def main():
         catalog = []
         for case in json.loads(args.cases.read_text()):
             target = prepare(case, args.output)
-            catalog.append({'name': case['name'], 'manifest': f'{target.name}/manifest.json'})
+            entry = {'name': case['name'], 'manifest': f'{target.name}/manifest.json'}
+            if 'initialForecast' in case:
+                snapshot = prepare(dict(case, forecast=case['initialForecast']), args.output, frames=1)
+                entry['initialManifest'] = f'{snapshot.name}/manifest.json'
+            catalog.append(entry)
     if args.include_gfs:
         precursor = args.output / 'ian-precursor'
         if not (precursor / 'manifest.json').exists():
