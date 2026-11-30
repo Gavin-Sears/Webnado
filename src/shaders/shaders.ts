@@ -63,6 +63,7 @@ export const constants = {
     atmosphereSlices: ['supercell', 'storm-focus', 'hurricane'].includes(domainName) ? 256 : 64,
     freeSlipGround: Number(['supercell', 'storm-focus', 'hurricane'].includes(domainName)),
     spatialWeather: Number(spatialCase),
+    initialWeatherOnly: Number(spatialCase && weatherQuery.get('weatherMode') === 'initial'),
     hurricane: Number(hurricaneCase),
     oceanTemperature: weatherQuery.get('ocean') === 'cool' ? 296.15 : 303.15,
     preciseScalars: Number(scalarPrecision === '32'),

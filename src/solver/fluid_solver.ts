@@ -215,12 +215,12 @@ export class FluidSolver {
         }
         if (this.weather.spatial) {
             const horizon = (this.weather.spatial.manifest.frames - 1) * this.weather.spatial.manifest.intervalSeconds;
-            if (this.storm.elapsed >= horizon && !this.resetRequested) {
+            if (!constants.initialWeatherOnly && this.storm.elapsed >= horizon && !this.resetRequested) {
                 this.paused = true;
                 this.storm.phase = 'End of available weather';
                 return false;
             }
-            this.weather.writeSpatialTime(this.resetRequested ? 0 : this.storm.elapsed);
+            if (!constants.initialWeatherOnly) this.weather.writeSpatialTime(this.resetRequested ? 0 : this.storm.elapsed);
             this.confinement = 0;
             if (this.resetRequested && this.weather.spatial.manifest.version >= 3) {
                 this.weather.moveSpatialWindow(0, 0);
@@ -379,7 +379,8 @@ export class FluidSolver {
         this.storm.liftSpeed = 0;
         this.storm.liftDuration = 0;
         this.storm.balanceReference = false;
-        this.storm.followStorm = !constants.hurricane && this.weather.spatial!.manifest.version >= 3 && this.weather.spatialFlat
+        this.storm.followStorm = !constants.initialWeatherOnly && !constants.hurricane
+            && this.weather.spatial!.manifest.version >= 3 && this.weather.spatialFlat
             && new URLSearchParams(location.search).get('follow') === '1';
         this.dt = constants.hurricane ? Math.min(20, 0.075 * constants.domainY / constants.gridY) : 1;
         this.multigridCycles = 4;

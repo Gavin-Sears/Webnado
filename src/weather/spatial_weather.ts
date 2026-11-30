@@ -47,7 +47,7 @@ export class SpatialWeather {
         const expected = this.headerFloats + this.width * this.depth * this.levels * manifest.frames * 16 + surfaceValues;
         if (![1, 2, 3].includes(manifest.version) || values.length !== expected
             || manifest.bytes !== values.byteLength || values[3] !== manifest.frames
-            || manifest.frames < 2 || manifest.frames > 4
+            || manifest.frames < 1 || manifest.frames > 4
             || manifest.shape.join() !== [this.width, this.levels, this.depth].join()) {
             throw new Error('Spatial weather dimensions do not match the manifest.');
         }
@@ -71,6 +71,21 @@ export class SpatialWeather {
             throw new Error('Spatial weather checksum does not match its source manifest.');
         }
         return new SpatialWeather(manifest, new Float32Array(buffer));
+    }
+
+    initialSnapshot(): SpatialWeather {
+        if (this.manifest.frames === 1) return this;
+        const volumeSize = this.width * this.depth * this.levels * 16;
+        const surfaceSize = this.manifest.version >= 2 ? this.width * this.depth * 8 : 0;
+        const surfaceStart = this.headerFloats + volumeSize * this.manifest.frames;
+        const values = new Float32Array(this.headerFloats + volumeSize + surfaceSize);
+        values.set(this.values.subarray(0, this.headerFloats + volumeSize));
+        values.set(this.values.subarray(surfaceStart, surfaceStart + surfaceSize), this.headerFloats + volumeSize);
+        values[3] = 1;
+        return new SpatialWeather({
+            ...this.manifest, bytes: values.byteLength, frames: 1,
+            forecastHours: this.manifest.forecastHours.slice(0, 1), sources: this.manifest.sources.slice(0, 1),
+        }, values);
     }
 
     gridCoordinate(east: number, south: number): [number, number] {

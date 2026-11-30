@@ -264,7 +264,12 @@ fn atmosphericForces(@builtin(global_invocation_id) id: vec3u) {
         }
         if (${hurricane} != 0) {
             let wind = centerVelocity(cell);
-            force += hurricaneCoriolis * vec3f(-wind.z, 0, wind.x);
+            var coriolis = hurricaneCoriolis;
+            if (spatialWeather) {
+                let latitude = atmosphere[${atmosphereSlices}u + 1u].air.x;
+                coriolis = 0.0001458423 * sin(latitude);
+            }
+            force += coriolis * vec3f(-wind.z, 0, wind.x);
             if (!spatialWeather && cell.y == 0) {
                 let horizontal = wind * vec3f(1, 0, 1);
                 let drag = 0.0015 * length(horizontal) / cellSize.y;

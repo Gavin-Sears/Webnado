@@ -2,7 +2,8 @@ import type GUI from 'lil-gui';
 import type { WeatherData } from './noaa_loader';
 import { help } from '../ui/help';
 
-export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane' | 'hurricane-hindcast', resolution: string, input = '') {
+export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane' | 'hurricane-hindcast',
+    resolution: string, input = '', initial = false) {
     // Start clean so settings from a different experiment cannot leak into a case.
     const url = new URL(location.pathname, location.origin);
     if (new URLSearchParams(location.search).has('profile')) url.searchParams.set('profile', '');
@@ -12,6 +13,11 @@ export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane'
     if (mode === 'hrrr') Object.assign(settings, { weather: input, terrain: 'flat', follow: '1' });
     if (mode === 'hurricane') Object.assign(settings, { domain: 'hurricane', ocean: input === 'hurricane-cool' ? 'cool' : 'warm' });
     if (mode === 'hurricane-hindcast') Object.assign(settings, { domain: 'hurricane', weather: input, terrain: 'flat' });
+    if (initial && (mode === 'hrrr' || mode === 'hurricane-hindcast')) {
+        settings.weatherMode = 'initial';
+        delete settings.follow;
+        if (mode === 'hrrr') settings.domain = 'supercell';
+    }
     if (mode === 'elreno') {
         Object.assign(settings, { frame: 'bunkers', lift: '10', duration: '1200', state: '16', tke: 'legacy' });
     }
@@ -22,19 +28,23 @@ export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane'
 export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
     const folder = gui.addFolder('Experiment');
     folder.$title.hidden = true;
-    const state = { case: '', resolution: 'medium', status: 'Loading prepared weather…' };
+    const state = { case: '', resolution: 'medium', initial: true, status: 'Loading prepared weather…' };
     const description = help(folder, 'Prepared 3D weather contains a modeled storm. A sounding is one vertical profile, shared across the domain.');
     const choices: Record<string, string> = {};
     const descriptions = new Map<string, string>();
+    const gfsCases = new Set<string>();
+    const snapshots = new Map<string, string>();
     const catalogUrl = new URL(`${import.meta.env.BASE_URL}weather/catalog.json`, location.origin);
     try {
         const response = await fetch(catalogUrl);
         if (!response.ok) throw new Error('Catalog unavailable');
-        const cases = await response.json() as { name: string; manifest: string }[];
+        const cases = await response.json() as { name: string; manifest: string; model?: 'GFS'; initialManifest?: string }[];
         for (const item of cases) {
             const manifest = new URL(item.manifest, catalogUrl).href;
             choices[item.name] = manifest;
-            descriptions.set(manifest, `${item.name}. NOAA HRRR 3D model weather; no added thermal or prescribed updraft. Rotation may develop, but a ground-reaching tornado is not guaranteed.`);
+            if (item.model === 'GFS') gfsCases.add(manifest);
+            if (item.initialManifest) snapshots.set(manifest, new URL(item.initialManifest, catalogUrl).href);
+            descriptions.set(manifest, `${item.name}. NOAA ${item.model ?? 'HRRR'} 3D weather. The solver evolves the storm from these starting conditions.`);
         }
         state.status = cases.length ? '' : 'No prepared cases.';
     } catch {
@@ -51,27 +61,40 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
     descriptions.set('sounding', 'Explore any location with a vertical sounding from Open-Meteo, or try the local thermal and shear experiments. This does not import an existing 3D storm.');
     const current = new URLSearchParams(location.search);
     const hindcast = current.get('case') === 'hurricane-hindcast';
-    state.case = current.get('case') === 'hrrr' || hindcast ? current.get('weather') ?? ''
+    const spatial = current.get('case') === 'hrrr' || hindcast;
+    const weatherParameter = current.get('weather');
+    const currentWeather = weatherParameter ? new URL(weatherParameter, location.href).href : '';
+    const catalogCase = [...snapshots].find(([, snapshot]) => snapshot === currentWeather)?.[0] ?? currentWeather;
+    state.initial = !spatial || current.get('weatherMode') === 'initial';
+    state.case = spatial ? catalogCase
         : current.get('case') === 'elreno' ? 'elreno'
         : current.get('case') === 'hurricane' ? (current.get('ocean') === 'cool' ? 'hurricane-cool' : 'hurricane-warm')
         : 'sounding';
     if (state.case && !Object.values(choices).includes(state.case)) {
         choices[hindcast ? 'Hurricane Ian · Sep 28, 2022 (GFS)' : 'Current custom 3D weather'] = state.case;
-        if (hindcast) descriptions.set(state.case, 'Archived GFS initialization and lateral boundaries for a six-hour Hurricane Ian comparison.');
+        if (hindcast) {
+            gfsCases.add(state.case);
+            descriptions.set(state.case, 'Archived GFS weather for Hurricane Ian.');
+        }
     }
     state.resolution = current.has('case') && current.has('res') ? current.get('res')! : 'medium';
     if (!['low', 'medium', 'high'].includes(state.resolution)) state.resolution = 'medium';
     const updateDescription = () => {
         description.textContent = descriptions.get(state.case) ?? 'Custom 3D HRRR weather. The outcome depends on the supplied weather and grid.';
+        const use3D = choices['Sounding'] !== state.case && state.case !== 'elreno' && !state.case.startsWith('hurricane-');
+        weatherMode.show(use3D && !gfsCases.has(state.case));
     };
     folder.add(state, 'case', choices).name('Case').onChange(updateDescription);
+    const weatherMode = folder.add(state, 'initial').name('Initial snapshot only');
     folder.add(state, 'resolution', { Low: 'low', Medium: 'medium', High: 'high' }).name('Simulation grid');
     help(folder, 'High matches the Iowa and Kansas research grid. Medium is cheaper and may evolve differently. Loading restarts the page.');
     const launch = folder.add({ load: () => {
-        const mode = hindcast && state.case === current.get('weather') ? 'hurricane-hindcast'
+        const mode = gfsCases.has(state.case) ? 'hurricane-hindcast'
             : state.case.startsWith('hurricane-') ? 'hurricane'
             : state.case === 'elreno' || state.case === 'sounding' ? state.case : 'hrrr';
-        location.assign(experimentUrl(mode, state.resolution, state.case).href);
+        const initial = mode === 'hurricane-hindcast' ? state.initial || state.case !== currentWeather : state.initial;
+        const input = initial ? snapshots.get(state.case) ?? state.case : state.case;
+        location.assign(experimentUrl(mode, state.resolution, input, initial).href);
     } }, 'load').name('Load');
     launch.domElement.classList.add('control-primary');
     const status = help(folder, state.status);
@@ -93,15 +116,16 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
     custom.close();
 
     const hrrr = custom.addFolder('Full 3D weather');
-    const remote = { manifest: '' };
+    const remote = { manifest: '', model: 'hrrr' as 'hrrr' | 'hurricane-hindcast' };
     const weatherStatus = help(hrrr, '');
     weatherStatus.setAttribute('role', 'status');
     hrrr.add(remote, 'manifest').name('Manifest URL');
+    hrrr.add(remote, 'model', { HRRR: 'hrrr', GFS: 'hurricane-hindcast' }).name('Weather model');
     hrrr.add({ load: () => {
         try {
             const url = new URL(remote.manifest);
             if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Use an HTTP or HTTPS manifest URL');
-            location.assign(experimentUrl('hrrr', state.resolution, url.href).href);
+            location.assign(experimentUrl(remote.model, state.resolution, url.href, true).href);
         } catch {
             weatherStatus.textContent = 'Enter a full HTTP or HTTPS weather manifest URL.';
         }
@@ -139,7 +163,7 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
                 job = await poll.json();
                 if (!poll.ok) throw new Error(job.error ?? 'Weather worker unavailable');
             }
-            location.assign(experimentUrl('hrrr', state.resolution, new URL(job.manifest, api).href).href);
+            location.assign(experimentUrl('hrrr', state.resolution, new URL(job.manifest, api).href, true).href);
         } catch (error) {
             weatherStatus.textContent = error instanceof Error ? error.message : String(error);
         } finally {

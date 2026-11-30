@@ -60,7 +60,7 @@ export function buildControls(stage: Stage, renderer: VolumetricRenderer) {
     buildSourceView(inspect, stage.weather, () => stage.solver.storm.elapsed);
     if (constants.hurricane && stage.weather.spatial) {
         const measurements = inspect.addFolder('Hindcast time');
-        measurements.add(stage.weather, 'validTime').name('Weather UTC').listen().disable();
+        measurements.add(stage.weather, 'validTime').name(constants.initialWeatherOnly ? 'Snapshot UTC' : 'Weather UTC').listen().disable();
         measurements.add(stage.solver.storm, 'elapsed').name('Simulated time (s)').listen().disable();
     } else if (stage.solver.storm.enabled) {
         const measurements = inspect.addFolder('Storm measurements');
