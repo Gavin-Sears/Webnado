@@ -71,23 +71,23 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
         : current.get('case') === 'hurricane' ? (current.get('ocean') === 'cool' ? 'hurricane-cool' : 'hurricane-warm')
         : 'sounding';
     if (state.case && !Object.values(choices).includes(state.case)) {
-        choices[hindcast ? 'Hurricane Ian · Sep 28, 2022 (GFS)' : 'Current custom 3D weather'] = state.case;
+        choices[hindcast ? 'Current custom GFS weather' : 'Current custom 3D weather'] = state.case;
         if (hindcast) {
             gfsCases.add(state.case);
-            descriptions.set(state.case, 'Archived GFS weather for Hurricane Ian.');
+            descriptions.set(state.case, 'Custom GFS weather for a tropical storm simulation.');
         }
     }
     state.resolution = current.has('case') && current.has('res') ? current.get('res')! : 'medium';
     if (!['low', 'medium', 'high'].includes(state.resolution)) state.resolution = 'medium';
     const updateDescription = () => {
         description.textContent = descriptions.get(state.case) ?? 'Custom 3D HRRR weather. The outcome depends on the supplied weather and grid.';
-        const use3D = choices['Sounding'] !== state.case && state.case !== 'elreno' && !state.case.startsWith('hurricane-');
+        const use3D = state.case !== 'sounding' && state.case !== 'elreno' && !state.case.startsWith('hurricane-');
         weatherMode.show(use3D && !gfsCases.has(state.case));
     };
     folder.add(state, 'case', choices).name('Case').onChange(updateDescription);
     const weatherMode = folder.add(state, 'initial').name('Initial snapshot only');
     folder.add(state, 'resolution', { Low: 'low', Medium: 'medium', High: 'high' }).name('Simulation grid');
-    help(folder, 'High matches the Iowa and Kansas research grid. Medium is cheaper and may evolve differently. Loading restarts the page.');
+    help(folder, 'Higher grids resolve smaller features and use more GPU memory. Loading restarts the page.');
     const launch = folder.add({ load: () => {
         const mode = gfsCases.has(state.case) ? 'hurricane-hindcast'
             : state.case.startsWith('hurricane-') ? 'hurricane'
