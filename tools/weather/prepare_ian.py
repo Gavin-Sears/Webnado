@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -28,9 +29,9 @@ SURFACE_FIELDS = (
 )
 
 
-def source_url(hour):
-    return ('https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20220928/00/atmos/'
-            f'gfs.t00z.pgrb2.0p25.f{hour:03d}')
+def source_url(cycle, hour):
+    return (f'https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/'
+            f'gfs.t{cycle:%H}z.pgrb2.0p25.f{hour:03d}')
 
 
 def regrid(values, lat, lon, first_lat, first_lon, step_lat, step_lon):
@@ -44,9 +45,9 @@ def regrid(values, lat, lon, first_lat, first_lon, step_lat, step_lon):
             + y * ((1 - x) * values[j_next, i] + x * values[j_next, i_next]))
 
 
-def download(hour, cache, lat, lon):
-    url = source_url(hour)
-    directory = cache / f'f{hour:03d}'
+def download(cycle, hour, cache, lat, lon):
+    url = source_url(cycle, hour)
+    directory = cache / f'{cycle:%Y%m%d%H}' / f'f{hour:03d}'
     directory.mkdir(parents=True, exist_ok=True)
     index = directory / 'inventory.idx'
     if not index.exists():
@@ -134,9 +135,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cache', type=Path, required=True)
+    parser.add_argument('--pre-hurricane', action='store_true')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    latitude, longitude = CENTER
+    latitude, longitude = (17.3, -81.4) if args.pre_hurricane else CENTER
+    cycle = (datetime(2022, 9, 26, tzinfo=timezone.utc) if args.pre_hurricane
+             else datetime.fromisoformat(CYCLE))
+    forecasts = (0,) if args.pre_hurricane else FORECASTS
     lat0 = np.deg2rad(latitude)
     n = np.sin(lat0)
     factor = np.cos(lat0) * np.tan(np.pi / 4 + lat0 / 2) ** n / n
@@ -149,9 +154,9 @@ def main():
     grid = len(axis)
     header = np.zeros(32, dtype='<f4')
     header[:20] = [
-        grid, grid, len(heights), len(FORECASTS), axis[0], axis[0], SPACING, SPACING,
+        grid, grid, len(heights), len(forecasts), axis[0], axis[0], SPACING, SPACING,
         n, factor, rho0, EARTH_RADIUS, lat0, np.deg2rad(longitude), 0, np.deg2rad(longitude),
-        0, 10800, len(FORECASTS), 4,
+        0, 10800, 3, 4,
     ]
     surfaces = []
     path = args.output / 'state.bin'
@@ -162,8 +167,8 @@ def main():
             digest.update(data)
             stream.write(data)
         write(header)
-        for hour in FORECASTS:
-            state, surface = pack_frame(download(hour, args.cache, lat, lon), heights)
+        for hour in forecasts:
+            state, surface = pack_frame(download(cycle, hour, args.cache, lat, lon), heights)
             write(state)
             surfaces.append(surface)
         for surface in surfaces:
@@ -171,12 +176,12 @@ def main():
     manifest = {
         'version': 3, 'model': 'GFS', 'state': path.name, 'bytes': path.stat().st_size,
         'sha256': digest.hexdigest(), 'center': {'latitude': latitude, 'longitude': longitude},
-        'groundMsl': 0, 'shape': [grid, len(heights), grid], 'frames': len(FORECASTS),
-        'intervalSeconds': 10800, 'forecastHours': FORECASTS,
-        'sources': [{'source': source_url(hour), 'initializationUtc': CYCLE} for hour in FORECASTS],
+        'groundMsl': 0, 'shape': [grid, len(heights), grid], 'frames': len(forecasts),
+        'intervalSeconds': 10800, 'forecastHours': forecasts,
+        'sources': [{'source': source_url(cycle, hour), 'initializationUtc': cycle.isoformat()} for hour in forecasts],
         'limitations': [
-            'NOAA GFS quarter-degree analysis and its 3-hour and 6-hour forecasts drive the run.',
-            'The initial analyzed storm is present. Later fields supply lateral boundary values.',
+            ('One NOAA GFS quarter-degree analysis initializes Tropical Storm Ian.'
+             if args.pre_hurricane else 'NOAA GFS analysis and its 3-hour and 6-hour forecasts drive the run.'),
             'GFS ocean skin temperature is the prescribed sea-surface temperature proxy.',
             'Flat lower boundary with a GFS land mask for ocean fluxes. No ocean coupling or ice microphysics.',
         ],

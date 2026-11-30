@@ -39,13 +39,13 @@ jobs:
         id: weather
         with:
           path: tools/weather/data
-          key: weather-v1-${{ hashFiles('tools/weather/prepare.py', 'tools/weather/export_hrrr.py', 'tools/weather/pack_hrrr.py', 'tools/weather/cases.json', 'tools/weather/requirements.txt') }}
+          key: weather-v2-${{ hashFiles('tools/weather/prepare.py', 'tools/weather/prepare_ian.py', 'tools/weather/export_hrrr.py', 'tools/weather/pack_hrrr.py', 'tools/weather/cases.json', 'tools/weather/requirements.txt') }}
       - if: steps.weather.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update && sudo apt-get install -y libeccodes0
           pip install -r tools/weather/requirements.txt
-          python tools/weather/prepare.py --output tools/weather/data
-      - run: cp -R tools/weather/data dist/weather
+          python tools/weather/prepare.py --include-gfs --output tools/weather/data
+      - run: mkdir -p dist/weather && cp -R tools/weather/data/. dist/weather/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

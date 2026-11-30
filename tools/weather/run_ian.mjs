@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 
 const directory = process.argv[2];
 if (!directory) throw new Error('Pass the case directory created by prepare_ian.py.');
-const output = resolve(directory, 'simulation');
+const output = resolve(process.env.IAN_OUTPUT || directory, 'simulation');
 await mkdir(output, { recursive: true });
 const root = 'http://127.0.0.1:5199';
 const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1',
@@ -27,9 +27,17 @@ try {
     const url = new URL('/ian-research', root);
     const grid = process.env.IAN_GRID || 'medium';
     const manifest = new URL('manifest.json', pathToFileURL(resolve(directory) + '/'));
+    const settings = JSON.parse(await readFile(manifest, 'utf8'));
+    const weatherRequests = [];
+    page.on('request', request => {
+        if (/\/(?:manifest\.json|state\.bin)$/.test(new URL(request.url()).pathname)) {
+            weatherRequests.push(request.url());
+        }
+    });
     const casePath = manifest.pathname.replace(/^\/([A-Za-z]:\/)/, '$1');
     url.search = new URLSearchParams({
         case: 'hurricane-hindcast', res: grid, terrain: 'flat', weather: '/@fs/' + casePath,
+        ...(settings.frames === 1 ? { weatherMode: 'initial' } : {}),
     }).toString();
     await page.route('**/ian-research?*', route => route.fulfill({
         contentType: 'text/html',
@@ -39,7 +47,7 @@ try {
     page.on('console', message => {
         if (message.type() === 'error') console.error(message.text());
     });
-    await page.goto(url.href);
+    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 120000 });
     const metadata = await page.evaluate(async () => {
         const runtime = await import('/src/renderer.ts');
         const { Stage } = await import('/src/stage/stage.ts');
@@ -65,13 +73,17 @@ try {
                 let here = textureLoad(velocity, cell, 0);
                 let east = textureLoad(velocity, vec3i(min(x + 1, i32(dims.x) - 1), y, z), 0).x;
                 let south = textureLoad(velocity, vec3i(x, y, min(z + 1, i32(dims.z) - 1)), 0).z;
+                let bottom = textureLoad(velocity, vec3i(x, 0, z), 0);
+                let bottomEast = textureLoad(velocity, vec3i(min(x + 1, i32(dims.x) - 1), 0, z), 0).x;
+                let bottomSouth = textureLoad(velocity, vec3i(x, 0, min(z + 1, i32(dims.z) - 1)), 0).z;
+                let lowWind = 0.5 * vec2f(bottom.x + bottomEast, bottom.z + bottomSouth);
                 var water = 0.0;
                 for (var level = 0; level < i32(dims.y); level++) {
                     let q = textureLoad(thermo, vec3i(x, level, z), 0);
                     water += max(0.0, q.z + q.w) * ${c.domainY}.0 / f32(dims.y);
                 }
                 output[id.x + id.y * dims.x] = vec4f(water, 0.5 * (here.x + east),
-                    0.5 * (here.z + south), 0.0);
+                    0.5 * (here.z + south), length(lowWind));
             }
         `;
         const pipeline = await device.createComputePipelineAsync({
@@ -121,19 +133,23 @@ try {
             readback.unmap();
             const error = await device.popErrorScope();
             if (error) throw new Error(error.message);
-            return { seconds: solver.storm.elapsed, data: btoa(binary) };
+            return { seconds: solver.storm.elapsed, snapshotUtc: stage.weather.validTime, data: btoa(binary) };
         };
-        return { grid: [c.gridX, c.gridY, c.gridZ], domain: [c.domainX, c.domainY, c.domainZ], dt: timeStep };
+        return { grid: [c.gridX, c.gridY, c.gridZ], domain: [c.domainX, c.domainY, c.domainZ],
+            dt: timeStep, lowWindHeight: 0.5 * c.domainY / c.gridY };
     });
     const shots = [];
     for (const hour of [0, 1, 2, 3, 4, 5, 6]) {
         const sample = await page.evaluate(seconds => window.captureIan(seconds), hour * 3600);
         const name = `hour-${hour}.bin`;
         await writeFile(resolve(output, name), Buffer.from(sample.data, 'base64'));
-        shots.push({ name, seconds: sample.seconds });
+        shots.push({ name, seconds: sample.seconds, snapshotUtc: sample.snapshotUtc });
         console.log(`Captured hour ${hour} at ${sample.seconds} simulated seconds`);
     }
-    await writeFile(resolve(output, 'run.json'), JSON.stringify({ ...metadata, shots }, null, 2));
+    if (settings.frames === 1 && (weatherRequests.length !== 2 || new Set(shots.map(shot => shot.snapshotUtc)).size !== 1)) {
+        throw new Error('The initial-only run requested or advanced its weather input.');
+    }
+    await writeFile(resolve(output, 'run.json'), JSON.stringify({ ...metadata, shots, weatherRequests }, null, 2));
 } finally {
     await browser?.close();
     vite.kill();
