@@ -1,6 +1,7 @@
 import { GUI } from 'lil-gui';
 
 import { device, profiler } from '../renderer';
+import { activeProfile } from '../platform';
 import { constants, processShaderRaw } from '../shaders/shaders';
 import { Fields, PingPong } from '../stage/fields';
 import { WeatherData } from '../weather/noaa_loader';
@@ -51,8 +52,10 @@ function createDustStorage() {
     return { pressure, textures, divergenceView: views[0], forceView: views[1], gradientViews: views.slice(2) };
 }
 
+const dustAvailable = activeProfile?.dust ?? true;
+
 export class DustFluid {
-    enabled = true;
+    enabled = dustAvailable;
     grainRadiusMicrons = 71;
     grainDensity = 490;
     dynamicViscosity = 1.285;
@@ -129,6 +132,9 @@ export class DustFluid {
     }
 
     seed() {
+        if (!dustAvailable) {
+            return;
+        }
         this.seedPosition = undefined;
         this.enabled = true;
         this.hasDust = true;

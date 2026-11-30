@@ -8,6 +8,7 @@ import fullscreenVertRaw from './fullscreen.vs.wgsl?raw';
 import raymarchFragRaw from './raymarch.fs.wgsl?raw';
 import temporalFragRaw from './temporal.fs.wgsl?raw';
 import testVolumeComputeRaw from './test_volume.cs.wgsl?raw';
+import { activeProfile } from '../platform';
 
 // CONSTANTS (for use in shaders)
 // =================================
@@ -25,7 +26,7 @@ export const resolutions: Record<string, [number, number, number]> = {
     dense: [320, 192, 320]
 };
 
-const requestedResolution = new URLSearchParams(window.location.search).get('res') ?? 'medium';
+const requestedResolution = new URLSearchParams(window.location.search).get('res') ?? activeProfile?.grid ?? 'medium';
 export const resolutionName = Object.hasOwn(resolutions, requestedResolution) ? requestedResolution : 'medium';
 const [gridX, gridY, gridZ] = resolutions[resolutionName];
 export const domains = {

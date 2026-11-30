@@ -1,6 +1,7 @@
 import { Profiler } from './profiler';
 import { Stage } from './stage/stage';
 import { constants } from './shaders/shaders';
+import { activeProfile } from './platform';
 
 export var canvas: HTMLCanvasElement;
 export var canvasFormat: GPUTextureFormat;
@@ -16,7 +17,7 @@ const MAX_FRAMES_IN_FLIGHT = 2;
 let stopped = false;
 
 // Only the first failure is shown
-export function showFatalError(message: string) {
+export function showFatalError(message: string, error?: unknown) {
     if (stopped) {
         return;
     }
@@ -28,6 +29,14 @@ export function showFatalError(message: string) {
     errorMessageElement.style.color = '#fff';
     document.body.innerHTML = '';
     document.body.appendChild(errorMessageElement);
+
+    const stack = error instanceof Error ? error.stack : undefined;
+    if (stack) {
+        const details = document.createElement('pre');
+        details.textContent = `${stack}\n\n${navigator.userAgent}`;
+        details.style.cssText = 'margin:0 0.8em;color:#aab;font:12px monospace;white-space:pre-wrap;user-select:text';
+        document.body.appendChild(details);
+    }
 }
 
 const MAX_GPU_ERROR_MESSAGES = 20;
@@ -97,15 +106,29 @@ function traceGpuCreation(device: GPUDevice) {
         d => `Render pipeline "${d.label ?? ''}" (vertex "${d.vertex.module.label}", fragment "${d.fragment?.module.label ?? 'none'}")`);
 }
 
-function resizeCanvas(entries?: ResizeObserverEntry[]) {
-    const exactSize = entries?.[entries.length - 1].devicePixelContentBoxSize?.[0];
-    const width = exactSize?.inlineSize ?? Math.floor(canvas.clientWidth * window.devicePixelRatio);
-    const height = exactSize?.blockSize ?? Math.floor(canvas.clientHeight * window.devicePixelRatio);
+let pendingSize: [number, number] | undefined;
 
+function observeSize(entries?: ResizeObserverEntry[]) {
+    const ratio = Math.min(window.devicePixelRatio, activeProfile?.maxPixelRatio ?? Infinity);
+    // Chrome's mobile emulation reports this box in CSS pixels
+    const exactSize = ratio === window.devicePixelRatio ? entries?.[entries.length - 1].devicePixelContentBoxSize?.[0] : undefined;
+    const width = exactSize?.inlineSize ?? canvas.clientWidth * ratio;
+    const height = exactSize?.blockSize ?? canvas.clientHeight * ratio;
+    pendingSize = [Math.round(width), Math.round(height)];
+}
+
+function applyPendingSize() {
+    if (!pendingSize) {
+        return;
+    }
     const maxDim = device.limits.maxTextureDimension2D;
-    canvas.width = Math.max(1, Math.min(width, maxDim));
-    canvas.height = Math.max(1, Math.min(height, maxDim));
-
+    const width = Math.max(1, Math.min(pendingSize[0], maxDim));
+    const height = Math.max(1, Math.min(pendingSize[1], maxDim));
+    pendingSize = undefined;
+    if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+    }
     aspectRatio = canvas.width / canvas.height;
 }
 
@@ -166,8 +189,9 @@ export async function initWebGPU() {
         format: canvasFormat,
     });
 
-    resizeCanvas();
-    const resizeObserver = new ResizeObserver(resizeCanvas);
+    observeSize();
+    applyPendingSize();
+    const resizeObserver = new ResizeObserver(observeSize);
     try {
         // this box also reports display scale changes
         resizeObserver.observe(canvas, { box: "device-pixel-content-box" });
@@ -187,6 +211,7 @@ export abstract class Renderer {
 
     private prevTime = 0;
     private framesInFlight = 0;
+    framesDrawn = 0;
     private frameRequestId: number;
 
     constructor(stage: Stage) {
@@ -223,6 +248,7 @@ export abstract class Renderer {
 
         // Use a try catch so that the screen doesn't just freeze when rendering fails
         try {
+            applyPendingSize();
             profiler?.beginFrame(time);
 
             this.stage.camera.onFrame(this.prevTime === 0 ? 0 : time - this.prevTime);
@@ -231,9 +257,10 @@ export abstract class Renderer {
             this.draw();
 
             profiler?.endFrame(time);
+            this.framesDrawn++;
         } catch (error) {
             console.error(error);
-            showFatalError(`Rendering stopped: ${error}`);
+            showFatalError(`Rendering stopped: ${error}`, error);
             return;
         }
 
