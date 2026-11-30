@@ -54,13 +54,18 @@ export class SpatialWeather {
     }
 
     static async load(manifestUrl: string): Promise<SpatialWeather> {
-        const url = new URL(manifestUrl, location.href);
+        // The URL comes from the link, so only web addresses
+        const web = (address: URL) => {
+            if (!['http:', 'https:'].includes(address.protocol)) throw new Error('Weather data must be an HTTP or HTTPS URL.');
+            return address;
+        };
+        const url = web(new URL(manifestUrl, location.href));
         const response = await fetch(url);
         if (!response.ok) {
             throw new Error(`Spatial weather manifest returned HTTP ${response.status}.`);
         }
         const manifest = await response.json() as SpatialWeatherManifest;
-        const stateResponse = await fetch(new URL(manifest.state, url));
+        const stateResponse = await fetch(web(new URL(manifest.state, url)));
         if (!stateResponse.ok) {
             throw new Error(`Spatial weather state returned HTTP ${stateResponse.status}.`);
         }

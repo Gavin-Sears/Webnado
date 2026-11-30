@@ -2,12 +2,17 @@ import type GUI from 'lil-gui';
 import type { WeatherData } from './noaa_loader';
 import { help } from '../ui/help';
 
+// resolution: undefined uses the platform default
 export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane' | 'hurricane-hindcast',
-    resolution: string, input = '', initial = false) {
+    resolution: string | undefined, input = '', initial = false) {
     // Start clean so settings from a different experiment cannot leak into a case.
     const url = new URL(location.pathname, location.origin);
-    if (new URLSearchParams(location.search).has('profile')) url.searchParams.set('profile', '');
-    const settings: Record<string, string> = mode === 'sounding'
+    const current = new URLSearchParams(location.search);
+    for (const flag of ['profile', 'lab']) {
+        if (current.has(flag)) url.searchParams.set(flag, '');
+    }
+    if (current.has('platform')) url.searchParams.set('platform', current.get('platform')!);
+    const settings: Record<string, string | undefined> = mode === 'sounding'
         ? { res: resolution, domain: 'local' }
         : { case: mode, res: resolution, domain: 'storm-focus', precision: '32', state: '32', projection: 'anelastic', tke: 'deardorff' };
     if (mode === 'hrrr') Object.assign(settings, { weather: input, terrain: 'flat', follow: '1' });
@@ -21,8 +26,34 @@ export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane'
     if (mode === 'elreno') {
         Object.assign(settings, { frame: 'bunkers', lift: '10', duration: '1200', state: '16', tke: 'legacy' });
     }
-    for (const [key, value] of Object.entries(settings)) url.searchParams.set(key, value);
+    for (const [key, value] of Object.entries(settings)) {
+        if (value !== undefined) url.searchParams.set(key, value);
+    }
     return url;
+}
+
+export interface PreparedCase {
+    name: string;
+    manifest: string;
+    model?: 'GFS';              // HRRR when absent
+    initialManifest?: string;
+}
+
+export async function preparedCases(): Promise<PreparedCase[]> {
+    const catalogUrl = new URL(`${import.meta.env.BASE_URL}weather/catalog.json`, location.origin);
+    const response = await fetch(catalogUrl);
+    if (!response.ok) throw new Error('Catalog unavailable');
+    const cases = await response.json() as PreparedCase[];
+    return cases.map(item => ({
+        ...item,
+        manifest: new URL(item.manifest, catalogUrl).href,
+        initialManifest: item.initialManifest ? new URL(item.initialManifest, catalogUrl).href : undefined
+    }));
+}
+
+// Starts from the first frame, like the lab's default
+export function preparedCaseUrl(item: PreparedCase, resolution: string | undefined) {
+    return experimentUrl(item.model === 'GFS' ? 'hurricane-hindcast' : 'hrrr', resolution, item.initialManifest ?? item.manifest, true);
 }
 
 export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
@@ -34,17 +65,13 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
     const descriptions = new Map<string, string>();
     const gfsCases = new Set<string>();
     const snapshots = new Map<string, string>();
-    const catalogUrl = new URL(`${import.meta.env.BASE_URL}weather/catalog.json`, location.origin);
     try {
-        const response = await fetch(catalogUrl);
-        if (!response.ok) throw new Error('Catalog unavailable');
-        const cases = await response.json() as { name: string; manifest: string; model?: 'GFS'; initialManifest?: string }[];
-        for (const item of cases) {
-            const manifest = new URL(item.manifest, catalogUrl).href;
-            choices[item.name] = manifest;
-            if (item.model === 'GFS') gfsCases.add(manifest);
-            if (item.initialManifest) snapshots.set(manifest, new URL(item.initialManifest, catalogUrl).href);
-            descriptions.set(manifest, `${item.name}. NOAA ${item.model ?? 'HRRR'} 3D weather. The solver evolves the storm from these starting conditions.`);
+        const cases = await preparedCases();
+        for (const { name, manifest, model, initialManifest } of cases) {
+            choices[name] = manifest;
+            if (model === 'GFS') gfsCases.add(manifest);
+            if (initialManifest) snapshots.set(manifest, initialManifest);
+            descriptions.set(manifest, `${name}. NOAA ${model ?? 'HRRR'} 3D weather. The solver evolves the storm from these starting conditions.`);
         }
         state.status = cases.length ? '' : 'No prepared cases.';
     } catch {

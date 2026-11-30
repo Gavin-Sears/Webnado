@@ -7,9 +7,14 @@ import { constants } from "../shaders/shaders";
 import { Camera } from "../stage/camera";
 import type { Site } from "../stage/stage";
 import { Fields } from "../stage/fields";
+import { DomainImagery, drapeImagery } from "./imagery";
 import { ObstacleGrid } from "./obstacle_grid";
 import { TileLayer } from "./tile_layer";
 import type { SpatialWeather } from '../weather/spatial_weather';
+
+const ionToken: string | undefined = import.meta.env.VITE_CESIUM_ION_TOKEN;
+const GROUND_COLOR = constants.hurricane ? 0x21465b : 0x4a5a3c;
+const BAKE_TIMEOUT_MS = 15000;
 
 function initialSource() {
     const query = new URLSearchParams(location.search);
@@ -39,6 +44,18 @@ export class GisTerrain {
     private generation = 0;
     private rebakeRequested = false;
     private readonly attribution = document.createElement('div');
+    private readonly world = new THREE.Group();
+    private readonly ground: THREE.Mesh;
+    private readonly groundMaterial = new THREE.MeshStandardMaterial({ color: GROUND_COLOR, roughness: 1 });
+    private readonly imagery = drapeImagery && ionToken ? new DomainImagery(GROUND_COLOR) : undefined;
+    private imageryShown = false;
+    private bakeWhenLoaded = false;
+    private terrainAligned = false;
+    private bakeTimer: ReturnType<typeof setTimeout> | undefined;
+    private lookingUpElevation = false;
+    private imageryPending = false;
+    // East and north in meters
+    windowOffset: () => [number, number] = () => [0, 0];
 
     source = initialSource();
     tilesetUrl = 'https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main/1.0/TilesetWithDiscreteLOD/tileset.json';
@@ -66,9 +83,9 @@ export class GisTerrain {
         this.scene.background = new THREE.Color(0.32, 0.42, 0.58);
         this.scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 3));
         const groundSize = constants.hurricane ? 3 * constants.domainX : 60000;
-        const ground = new THREE.PlaneGeometry(groundSize, groundSize).rotateX(-Math.PI / 2);
-        const color = constants.hurricane ? 0x21465b : 0x4a5a3c;
-        this.scene.add(new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ color, roughness: 1 })));
+        this.ground = new THREE.Mesh(new THREE.PlaneGeometry(groundSize, groundSize).rotateX(-Math.PI / 2), this.groundMaterial);
+        this.world.add(this.ground);
+        this.scene.add(this.world);
         this.scene.add(this.demo);
         this.demo.visible = this.source === 'demo';
         const scale = constants.domainX / 12800;
@@ -129,10 +146,10 @@ export class GisTerrain {
         }
         geometry.computeVertexNormals();
         this.scene.add(new THREE.Mesh(geometry,
-            new THREE.MeshStandardMaterial({ color: 0x4a5a3c, roughness: 1 })));
+            new THREE.MeshStandardMaterial({ color: GROUND_COLOR, roughness: 1 })));
         this.materials = materials;
         this.fields?.setObstacles(materials);
-        this.status = 'HRRR terrain Ã‚Â· elevations from the weather grid';
+        this.status = 'HRRR terrain · elevations from the weather grid';
         this.invalidate();
     }
 
@@ -153,10 +170,31 @@ export class GisTerrain {
         folder.add(this, 'status').name('Status').listen().disable();
     }
 
-    async load() {
+    // For looks only. Obstacles would stop the domain from following the storm.
+    showWeatherSite(groundMsl: number) {
+        this.source = 'cesium';
+        this.automaticElevation = false;
+        this.elevation = groundMsl;
+        this.demo.visible = false; // before load()'s first await
+        void this.load({ buildings: false });
+    }
+
+    // A flat floor without a Cesium token
+    showLocation(latitude: number, longitude: number) {
+        this.latitude = latitude;
+        this.longitude = longitude;
+        this.automaticElevation = true;
+        this.source = ionToken ? 'cesium' : 'flat';
+        this.demo.visible = false; // before load()'s first await
+        void this.load({ bakeWhenLoaded: true });
+    }
+
+    async load(options: { buildings?: boolean, bakeWhenLoaded?: boolean } = {}) {
+        const { buildings = true, bakeWhenLoaded = false } = options;
         const request = ++this.generation;
         if (this.source === 'cesium' && this.automaticElevation) {
             this.status = 'Looking up ground elevation';
+            this.lookingUpElevation = true;
             try {
                 const height = await groundElevation(this.latitude, this.longitude);
                 if (request !== this.generation) return;
@@ -164,17 +202,23 @@ export class GisTerrain {
             } catch (error) {
                 if (request === this.generation) this.status = `${error}; set ground height manually and retry`;
                 return;
+            } finally {
+                if (request === this.generation) this.lookingUpElevation = false;
             }
         }
-        if (this.source === 'cesium' && !import.meta.env.VITE_CESIUM_ION_TOKEN) {
+        if (this.source === 'cesium' && !ionToken) {
             this.status = 'Set VITE_CESIUM_ION_TOKEN in .env to load Cesium';
             return;
         }
         if (request !== this.generation) return;
         for (const layer of this.layers) {
-            this.scene.remove(layer.tiles.group);
+            this.world.remove(layer.tiles.group);
             layer.dispose();
         }
+        clearTimeout(this.bakeTimer);
+        this.bakeWhenLoaded = bakeWhenLoaded;
+        this.terrainAligned = false;
+        this.ground.visible = true;
         this.layers.length = 0;
         this.usedElevationModel = false;
         this.demo.visible = this.source === 'demo';
@@ -184,13 +228,14 @@ export class GisTerrain {
         this.site.latitude = this.latitude;
         this.site.longitude = this.longitude;
         this.site.elevation = this.elevation;
+        this.updateImagery();
 
         if (this.source === 'demo' || this.source === 'flat') {
             void this.bakeCollisions();
         } else {
             const generation = this.generation;
             const specs = this.source === 'cesium'
-                ? [{ material: 1, assetId: '1' }, { material: 2, assetId: '96188' }]
+                ? [{ material: 1, assetId: '1' }, ...(buildings ? [{ material: 2, assetId: '96188' }] : [])]
                 : [{ material: 2, assetId: undefined }];
             for (const spec of specs) {
                 const layer = new TileLayer(
@@ -215,14 +260,72 @@ export class GisTerrain {
                             ? 'Ground from Open-Meteo / Copernicus DEM; bake collisions after tiles load'
                             : 'Manual ground height; bake collisions after tiles load';
                     },
-                    this.elevation
+                    this.elevation,
+                    scene => {
+                        if (spec.material === 1 && this.imageryShown) {
+                            this.imagery?.drape(scene);
+                        }
+                    }
                 );
+                layer.tiles.addEventListener('tiles-load-end', () => {
+                    this.alignToTerrain();
+                    this.bakeIfLoaded();
+                });
                 this.layers.push(layer);
-                this.scene.add(layer.tiles.group);
+                this.world.add(layer.tiles.group);
+                layer.updateRegion();
+            }
+            if (bakeWhenLoaded) {
+                this.bakeTimer = setTimeout(() => this.bakeIfLoaded(true), BAKE_TIMEOUT_MS);
             }
             this.status = 'Loading tiles; bake collisions when the scene is ready';
         }
         this.invalidate();
+    }
+
+    private updateImagery(east = 0, north = 0) {
+        this.imageryShown = this.imagery !== undefined && ['flat', 'demo', 'cesium'].includes(this.source);
+        this.ground.material = this.imageryShown ? this.imagery!.material : this.groundMaterial;
+        if (this.imageryShown) {
+            this.imageryPending = true;
+            this.imagery!.load(this.site.latitude, this.site.longitude, constants.domainX, constants.domainZ, ionToken!, east, north)
+                .then(() => this.invalidate(), error => console.warn('Imagery unavailable:', error))
+                .finally(() => this.imageryPending = false);
+        }
+    }
+
+    // Cesium heights are above the ellipsoid, the elevation lookup is above sea level.
+    // This puts the terrain under the site on the floor.
+    private alignToTerrain() {
+        const terrain = this.layers.find(layer => layer.material === 1);
+        if (!terrain || this.terrainAligned) return;
+        this.scene.updateMatrixWorld(true);
+        const down = new THREE.Raycaster(new THREE.Vector3(0, 20000, 0), new THREE.Vector3(0, -1, 0));
+        const hit = down.intersectObjects(terrain.loadedScenes(), true)[0];
+        if (!hit) return;
+        for (const layer of this.layers) {
+            layer.tiles.group.position.y -= hit.point.y;
+            layer.updateRegion();
+        }
+        this.terrainAligned = true;
+        this.ground.visible = false;
+        this.invalidate();
+    }
+
+    private tilesReady(): boolean {
+        const loading = this.layers.some(layer => layer.tiles.loadProgress < 1);
+        const loaded = this.layers.some(layer => layer.loadedScenes().length > 0);
+        const aligned = this.terrainAligned || !this.layers.some(layer => layer.material === 1);
+        return !loading && loaded && aligned;
+    }
+
+    private bakeIfLoaded(timedOut = false) {
+        if (!this.bakeWhenLoaded) return;
+        if (timedOut || this.tilesReady()) {
+            this.bakeWhenLoaded = false;
+            clearTimeout(this.bakeTimer);
+            void this.bakeCollisions();
+        }
     }
 
     async bakeCollisions() {
@@ -275,6 +378,11 @@ export class GisTerrain {
         }
     }
 
+    // Tiles loaded and aligned, imagery arrived or failed
+    get settled(): boolean {
+        return !this.lookingUpElevation && !this.imageryPending && (this.layers.length === 0 || this.tilesReady());
+    }
+
     // Call after anything that changes how the scene looks.
     // Camera and window changes are already handled.
     invalidate() {
@@ -283,15 +391,27 @@ export class GisTerrain {
 
     // When nothing changed since our last frame, we can skip rendering and save resources.
     render(camera: Camera) {
+        const [east, north] = this.windowOffset();
+        if (this.world.position.x !== -east || this.world.position.z !== north) {
+            this.world.position.set(-east, 0, north);
+            this.imagery?.setOffset(-east, north);
+            for (const layer of this.layers) layer.updateRegion();
+            this.invalidate();
+            const [imageryEast, imageryNorth] = this.imagery?.requestedCenter ?? [0, 0];
+            if (Math.max(Math.abs(east - imageryEast), Math.abs(north - imageryNorth)) > 0.2 * constants.domainX) {
+                this.updateImagery(east, north);
+            }
+        }
         for (const layer of this.layers) {
             layer.tiles.setCamera(camera.threeCamera);
             layer.tiles.setResolution(camera.threeCamera, canvas.width, canvas.height);
             layer.tiles.update();
         }
-        if (this.layers.length > 0) {
-            const credits = this.layers.flatMap(layer => layer.tiles.getAttributions());
-            this.attribution.textContent = credits.map(credit => String(credit.value).replace(/<[^>]*>/g, '')).join(' | ') + (this.usedElevationModel ? ' | Ground: Open-Meteo / Copernicus DEM' : '');
-        }
+        const credits = this.layers.flatMap(layer => layer.tiles.getAttributions())
+            .map(credit => String(credit.value).replace(/<[^>]*>/g, ''));
+        if (this.imageryShown) credits.push(...this.imagery!.attribution.split(' | '));
+        if (this.usedElevationModel) credits.push('Ground: Open-Meteo / Copernicus DEM');
+        this.attribution.textContent = [...new Set(credits.map(credit => credit.trim()).filter(Boolean))].join(' | ');
         if (this.target.width !== canvas.width || this.target.height !== canvas.height) {
             this.target.setSize(canvas.width, canvas.height); // Three destroys the old textures
             this.sceneChanged = true;

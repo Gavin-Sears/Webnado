@@ -2,15 +2,28 @@
 import { VolumetricRenderer } from './renderers/volumetric';
 import { Stage } from './stage/stage';
 import { buildControls } from './ui/controls';
+import { buildDemoControls } from './ui/demo';
+import { labMode } from './mode';
+import { hideLoadingWhenReady, setLoadingMessage } from './ui/loading';
+import { activeProfile, platform } from './platform';
+import { resumeLastSounding } from './ui/demo_state';
 
 async function start() {
+    console.log(`Platform: ${platform}`, activeProfile ? activeProfile : '(lab defaults)');
+    resumeLastSounding();
     await initWebGPU();
+    setLoadingMessage('Preparing the weather');
     const stage = await Stage.create();
     const renderer = new VolumetricRenderer(stage);
-    buildControls(stage, renderer);
+    hideLoadingWhenReady(stage, renderer);
+    if (labMode) {
+        buildControls(stage, renderer);
+    } else {
+        buildDemoControls(stage, renderer);
+    }
 }
 
 start().catch((error) => {
     console.error(error);
-    showFatalError(`Webnado couldn't start: ${error}`);
+    showFatalError(`Webnado couldn't start: ${error}`, error);
 });

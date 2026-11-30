@@ -1,14 +1,26 @@
 import { groundElevation } from './elevation';
-import { Box3, Matrix4, MathUtils, Object3D, Sphere } from 'three';
-import { TilesRenderer } from '3d-tiles-renderer';
-import { CesiumIonAuthPlugin, GLTFExtensionsPlugin, QuantizedMeshPlugin } from '3d-tiles-renderer/plugins';
+import { Box3, Matrix4, MathUtils, Object3D, Sphere, Vector3 } from 'three';
+import { OBB, TilesRenderer } from '3d-tiles-renderer';
+import { CesiumIonAuthPlugin, GLTFExtensionsPlugin, LoadRegionPlugin, OBBRegion, QuantizedMeshPlugin } from '3d-tiles-renderer/plugins';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
+import { constants } from '../shaders/shaders';
 import type { Site } from '../stage/stage';
+import { activeProfile } from '../platform';
+
+// Load radius, as a multiple of the domain size
+const LOAD_MARGIN = 1.2;
 
 export class TileLayer {
     readonly tiles: TilesRenderer;
     private readonly draco = new DRACOLoader();
+    private readonly region = new OBBRegion({
+        mask: true,
+        errorTarget: Infinity,  // the camera still decides the detail
+        obb: new OBB(new Box3(
+            new Vector3(-constants.domainX, -20000, -constants.domainZ).multiplyScalar(LOAD_MARGIN / 2),
+            new Vector3(constants.domainX, 20000, constants.domainZ).multiplyScalar(LOAD_MARGIN / 2)))
+    });
 
     constructor(
         url: string,
@@ -19,12 +31,16 @@ export class TileLayer {
         onError: (message: string) => void,
         automaticElevation = true,
         onAnchor?: (latitude: number, longitude: number, elevation: number) => void,
-        manualElevation?: number
+        manualElevation?: number,
+        onModel?: (scene: Object3D) => void
     ) {
         this.tiles = new TilesRenderer(url);
-        this.tiles.errorTarget = 8;
+        this.tiles.errorTarget = activeProfile?.tileErrorTarget ?? 8;
         this.draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
         this.tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: this.draco }));
+        const regions = new LoadRegionPlugin();
+        regions.addRegion(this.region);
+        this.tiles.registerPlugin(regions);
         if (assetId) {
             this.tiles.registerPlugin(new CesiumIonAuthPlugin({
                 apiToken: import.meta.env.VITE_CESIUM_ION_TOKEN,
@@ -53,6 +69,7 @@ export class TileLayer {
                     local.setPosition(center.negate());
                     local.decompose(this.tiles.group.position, this.tiles.group.quaternion, this.tiles.group.scale);
                     this.tiles.group.updateMatrixWorld(true);
+                    this.updateRegion();
                     onChange();
                     return;
                 }
@@ -80,9 +97,11 @@ export class TileLayer {
             const local = new Matrix4().makeRotationX(-Math.PI / 2).multiply(frame.invert());
             local.decompose(this.tiles.group.position, this.tiles.group.quaternion, this.tiles.group.scale);
             this.tiles.group.updateMatrixWorld(true);
+            this.updateRegion();
             onChange();
         });
         this.tiles.addEventListener('load-model', event => {
+            onModel?.(event.scene);
             if (!aligned) {
                 this.tiles.group.updateMatrixWorld(true);
                 event.scene.updateWorldMatrix(true, true);
@@ -93,6 +112,7 @@ export class TileLayer {
                 if (!bounds.isEmpty()) {
                     this.tiles.group.position.y -= bounds.min.y;
                     this.tiles.group.updateMatrixWorld(true);
+                    this.updateRegion();
                     aligned = true;
                 }
             }
@@ -100,6 +120,13 @@ export class TileLayer {
         });
         this.tiles.addEventListener('tile-visibility-change', onChange);
         this.tiles.addEventListener('load-error', event => onError(event.error.message));
+    }
+
+    // Call when the tiles group or a parent moves
+    updateRegion() {
+        this.tiles.group.updateWorldMatrix(true, false);
+        this.region.obb.transform.copy(this.tiles.group.matrixWorld).invert();
+        this.region.obb.update();
     }
 
     loadedScenes(): Object3D[] {
