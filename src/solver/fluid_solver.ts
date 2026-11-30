@@ -9,6 +9,7 @@ import { DustFluid } from './dust_fluid';
 import { MultigridPressure, type PressureMethod } from './multigrid_pressure';
 import { WarmRain } from './warm_rain';
 import { StormExperiment } from './storm_experiment';
+import { HurricaneExperiment, tropicalAtmosphere } from './hurricane';
 
 import commonSource from './common.wgsl?raw';
 import boundarySource from './boundaries.wgsl?raw';
@@ -39,7 +40,7 @@ const kernelBindings = {
     advect: [0, 1, 2, 3, 4, 5, 6, 29],
     correctAdvection: [0, 1, 2, 3, 4, 5, 6, 7, 16],
     shiftStormWindow: [1, 2, 4, 5, 6, 14, 15, 29],
-    surfaceExchange: [0, 2, 3, 4, 6, 36],
+    surfaceExchange: [0, 1, 2, 3, 4, 6, 36],
     shiftSurfaceResiduals: [29, 36, 37],
     divergence: [1, 3, 4, 11],
     jacobi: [3, 4, 9, 10, 11],
@@ -82,6 +83,7 @@ export class FluidSolver {
     readonly dust: DustFluid;
     readonly warmRain: WarmRain;
     readonly storm = new StormExperiment();
+    readonly hurricane = constants.hurricane && !constants.spatialWeather ? new HurricaneExperiment() : undefined;
 
     private readonly pressure = new PingPong('pressure', 'r32float');
     private readonly divergence = createVolume('divergence', 'r32float');
@@ -93,7 +95,7 @@ export class FluidSolver {
     private readonly atmosphericForceView = this.atmosphericForce.createView();
     private readonly surfaceResiduals = [0, 1].map(index => device.createBuffer({
         label: `surface flux remainder ${index}`,
-        size: constants.spatialWeather ? constants.gridX * constants.gridZ * 16 : 16,
+        size: constants.spatialWeather || constants.hurricane ? constants.gridX * constants.gridZ * 16 : 16,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
     }));
     private surfaceResidualIndex = 0;
@@ -165,7 +167,8 @@ export class FluidSolver {
 
     buildGui(gui: GUI) {
         const folder = gui.addFolder('Fluid solver');
-        folder.add(this, 'dt', 0.05, this.storm.enabled ? 2 : 1, 0.05).name('Time step (s)');
+        const maxStep = constants.hurricane ? 20 : this.storm.enabled ? 2 : 1;
+        folder.add(this, 'dt', 0.05, maxStep, 0.05).name('Time step (s)');
         folder.add(this, 'paused').name('Pause simulation').listen();
         const jacobi = folder.add(this, 'jacobiIterations', 1, 200, 1).name('Jacobi iterations').hide();
         const multigrid = folder.add(this, 'multigridCycles', 1, 8, 1).name('Multigrid cycles');
@@ -212,12 +215,12 @@ export class FluidSolver {
         }
         if (this.weather.spatial) {
             const horizon = (this.weather.spatial.manifest.frames - 1) * this.weather.spatial.manifest.intervalSeconds;
-            if (this.storm.elapsed >= horizon && !this.resetRequested) {
+            if (!constants.initialWeatherOnly && this.storm.elapsed >= horizon && !this.resetRequested) {
                 this.paused = true;
                 this.storm.phase = 'End of available weather';
                 return false;
             }
-            this.weather.writeSpatialTime(this.resetRequested ? 0 : this.storm.elapsed);
+            if (!constants.initialWeatherOnly) this.weather.writeSpatialTime(this.resetRequested ? 0 : this.storm.elapsed);
             this.confinement = 0;
             if (this.resetRequested && this.weather.spatial.manifest.version >= 3) {
                 this.weather.moveSpatialWindow(0, 0);
@@ -241,7 +244,7 @@ export class FluidSolver {
         if (this.paused) {
             return false;
         }
-        const highOrder = this.storm.enabled && this.storm.highOrder && !this.thermalRequested;
+        const highOrder = (this.hurricane || this.storm.enabled) && this.storm.highOrder && !this.thermalRequested;
         device.queue.writeBuffer(this.parameters, 0, new Float32Array([
             this.dt,
             this.buoyancy,
@@ -289,7 +292,7 @@ export class FluidSolver {
         }
 
         this.prepareBoundaries(encoder);
-        if (this.weather.spatial && this.weather.spatial.manifest.version >= 2) {
+        if (this.hurricane || (this.weather.spatial && this.weather.spatial.manifest.version >= 2)) {
             this.exchangeSurface(encoder);
         }
         this.dust.predict(encoder);
@@ -334,11 +337,12 @@ export class FluidSolver {
 
         this.projectPressure(encoder);
         this.dust.finish(encoder, this.jacobiIterations, this.pressureMethod, this.multigridCycles);
-        this.warmRain.rainDrain = this.storm.enabled;
+        this.warmRain.rainDrain = this.storm.enabled || !!this.hurricane;
         this.microphysics?.step(encoder, this.dt);
         this.dispatch(encoder, 'mixThermo');
         this.fields.thermo.swap();
         this.steps++;
+        if (this.hurricane) this.hurricane.elapsed += this.dt;
 
         if (this.steps % 120 === 1) {
             this.checkDivergence(encoder);
@@ -348,7 +352,7 @@ export class FluidSolver {
     }
 
     addThermal() {
-        if (constants.spatialWeather) {
+        if (constants.spatialWeather || this.hurricane) {
             return;
         }
         this.thermalRequested = true;
@@ -360,6 +364,7 @@ export class FluidSolver {
         this.resetRequested = true;
         this.thermalRequested = false;
         this.steps = 0;
+        this.hurricane?.reset();
         this.storm.elapsed = 0;
         this.storm.resetTracking();
         if (this.weather.scenario !== 'elreno' && this.weather.scenario !== 'hrrr') {
@@ -374,9 +379,10 @@ export class FluidSolver {
         this.storm.liftSpeed = 0;
         this.storm.liftDuration = 0;
         this.storm.balanceReference = false;
-        this.storm.followStorm = this.weather.spatial!.manifest.version >= 3 && this.weather.spatialFlat
+        this.storm.followStorm = !constants.initialWeatherOnly && !constants.hurricane
+            && this.weather.spatial!.manifest.version >= 3 && this.weather.spatialFlat
             && new URLSearchParams(location.search).get('follow') === '1';
-        this.dt = 1;
+        this.dt = constants.hurricane ? Math.min(20, 0.075 * constants.domainY / constants.gridY) : 1;
         this.multigridCycles = 4;
         this.confinement = 0;
         this.dust.enabled = false;
@@ -398,6 +404,7 @@ export class FluidSolver {
     }
 
     startShearExperiment() {
+        if (this.hurricane) return;
         this.storm.enabled = false;
         const values = new Float32Array(constants.atmosphereSlices * 8);
         for (let slice = 0; slice < constants.atmosphereSlices; slice++) {
@@ -419,6 +426,15 @@ export class FluidSolver {
         this.weather.setAtmosphere(values, 'Synthetic shear experiment');
         this.reset();
         this.thermalRequested = true;
+    }
+
+    startHurricaneExperiment() {
+        this.weather.setAtmosphere(tropicalAtmosphere(), 'Idealized tropical atmosphere');
+        this.dt = Math.min(20, 0.075 * constants.domainY / constants.gridY);
+        this.multigridCycles = 3;
+        this.dust.enabled = false;
+        this.confinement = 0;
+        this.reset();
     }
 
     checkDivergence(encoder: GPUCommandEncoder): Promise<DivergenceReport> | undefined {
@@ -614,6 +630,7 @@ export class FluidSolver {
     }
 
     destroy() {
+        this.hurricane?.destroy();
         this.storm.destroy();
         this.warmRain.destroy();
         this.multigrid?.destroy();

@@ -57,7 +57,8 @@ export class WeatherData {
     }
 
     async loadSpatial(url: string) {
-        const spatial = await SpatialWeather.load(url);
+        const source = await SpatialWeather.load(url);
+        const spatial = constants.initialWeatherOnly ? source.initialSnapshot() : source;
         const offset = constants.atmosphereSlices * VALUES_PER_SLICE * 4;
         if (offset + spatial.values.byteLength > this.atmosphereBuffer.size) {
             throw new Error('The extracted weather exceeds this experiment’s GPU input budget.');
@@ -77,7 +78,9 @@ export class WeatherData {
         this.writeSpatialTime(0);
         this.scenario = 'hrrr';
         Object.assign(this.site, spatial.manifest.center);
-        this.status = 'HRRR spatial experiment · no synthetic storm trigger · warm-rain physics only';
+        this.status = constants.initialWeatherOnly
+            ? `${spatial.manifest.model ?? 'HRRR'} initial snapshot · ${this.validTime}`
+            : `${spatial.manifest.model ?? 'HRRR'} spatial experiment · warm-rain physics only`;
         this.refreshStatus();
     }
 
@@ -147,9 +150,14 @@ export class WeatherData {
     // Location, date, UTC hour, and load. The dry buttons are a fixed column, so the wind can be seen on its own.
     buildGui(gui: GUI) {
         const folder = gui.addFolder("Weather");
+        if (constants.hurricane && !this.spatial) {
+            folder.add(this, 'status').name('Atmosphere').disable();
+            return;
+        }
         if (this.spatial) {
             const description = {
-                source: this.spatial.manifest.forecastHours[0] ? 'HRRR model forecast' : 'HRRR model analysis',
+                source: `${this.spatial.manifest.model ?? 'HRRR'} ${constants.initialWeatherOnly ? 'initial snapshot'
+                    : this.spatial.manifest.forecastHours[0] ? 'forecast' : 'analysis and forecast boundaries'}`,
                 physics: 'Warm rain; ice not evolved',
                 trigger: 'No synthetic storm trigger',
                 terrain: this.spatialFlat ? 'Flat comparison domain' : 'Voxelized HRRR terrain'
@@ -159,7 +167,7 @@ export class WeatherData {
             folder.add(description, 'trigger').name('Initiation').disable();
             folder.add(description, 'terrain').name('Geometry').disable();
             folder.add(this.spatial.manifest.sources[0], 'initializationUtc').name('Model initialization').disable();
-            folder.add(this, 'validTime').name('Weather time').listen().disable();
+            folder.add(this, 'validTime').name(constants.initialWeatherOnly ? 'Snapshot UTC' : 'Weather time').listen().disable();
             folder.add(this.spatial.manifest, 'groundMsl').name('Box floor MSL (m)').disable();
             return;
         }

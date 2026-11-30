@@ -16,8 +16,8 @@ def main():
     parser.add_argument('--latitude', type=float)
     parser.add_argument('--longitude', type=float)
     args = parser.parse_args()
-    if not 2 <= len(args.snapshots) <= 4:
-        raise ValueError('Supply two to four hourly snapshots for the browser input budget.')
+    if not 1 <= len(args.snapshots) <= 4:
+        raise ValueError('Supply one to four hourly snapshots for the browser input budget.')
     sources = [json.loads(path.with_suffix('.source.json').read_text()) for path in args.snapshots]
     data = [np.load(path) for path in args.snapshots]
     first = data[0]
@@ -99,7 +99,8 @@ def main():
         'sources': sources,
         'limitations': ['Warm-rain physics cannot evolve the retained ice species.',
                         'The browser uses a flat map and voxel terrain; it is not the HRRR dynamical core.',
-                        'Only lateral boundaries receive later forecasts. The interior evolves freely.']
+                        ('The solver starts from one archived snapshot.' if len(data) == 1 else
+                         'Only lateral boundaries receive later forecasts. The interior evolves freely.')]
     }
     (args.output / 'manifest.json').write_text(json.dumps(manifest, indent=2))
     print(f'Packed {len(data)} frames, {target.stat().st_size / 1048576:.1f} MiB: {target}')

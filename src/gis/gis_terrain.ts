@@ -17,7 +17,7 @@ function initialSource() {
     if (['flat', 'demo'].includes(scene)) {
         return scene;
     }
-    return ['elreno', 'hrrr'].includes(query.get('case') ?? '') ? 'flat' : 'demo';
+    return constants.hurricane || ['elreno', 'hrrr'].includes(query.get('case') ?? '') ? 'flat' : 'demo';
 }
 
 // Draws terrain and buildings with Three.js into its own render target
@@ -65,8 +65,10 @@ export class GisTerrain {
 
         this.scene.background = new THREE.Color(0.32, 0.42, 0.58);
         this.scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 3));
-        const ground = new THREE.PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2);
-        this.scene.add(new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ color: 0x4a5a3c, roughness: 1 })));
+        const groundSize = constants.hurricane ? 3 * constants.domainX : 60000;
+        const ground = new THREE.PlaneGeometry(groundSize, groundSize).rotateX(-Math.PI / 2);
+        const color = constants.hurricane ? 0x21465b : 0x4a5a3c;
+        this.scene.add(new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ color, roughness: 1 })));
         this.scene.add(this.demo);
         this.demo.visible = this.source === 'demo';
         const scale = constants.domainX / 12800;

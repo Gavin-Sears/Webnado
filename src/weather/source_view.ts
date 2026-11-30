@@ -24,7 +24,8 @@ export function buildSourceView(gui: GUI, weather: WeatherData, seconds: () => n
         if (!state.visible || !weather.spatial) return;
         const source = weather.spatial;
         const time = Math.max(0, Math.min(seconds(), (source.manifest.frames - 1) * source.manifest.intervalSeconds));
-        const frame = Math.min(Math.floor(time / source.manifest.intervalSeconds), source.manifest.frames - 2);
+        const frame = Math.floor(time / source.manifest.intervalSeconds);
+        const next = Math.min(frame + 1, source.manifest.frames - 1);
         const blend = time / source.manifest.intervalSeconds - frame;
         const values: number[] = [];
         for (let z = 0; z < 64; z++) {
@@ -32,7 +33,7 @@ export function buildSourceView(gui: GUI, weather: WeatherData, seconds: () => n
                 const east = ((x + .5) / 64 - .5) * constants.domainX;
                 const south = ((z + .5) / 64 - .5) * constants.domainZ;
                 const a = source.sample(east, state.height, south, frame);
-                const b = source.sample(east, state.height, south, frame + 1);
+                const b = source.sample(east, state.height, south, next);
                 const key = state.field === 'cloud' ? 'cloud' : state.field === 'temperature' ? 'temperature' : 'vertical';
                 values.push(a[key] * (1 - blend) + b[key] * blend);
             }
@@ -46,7 +47,7 @@ export function buildSourceView(gui: GUI, weather: WeatherData, seconds: () => n
         });
         context.putImageData(pixels, 0, 0);
         const unit = state.field === 'cloud' ? 'g/kg' : state.field === 'temperature' ? 'K' : 'm/s';
-        caption.textContent = `HRRR model source | north up | ${time.toFixed(0)} s\n${state.field}: blue ${low.toFixed(2)} -> red ${high.toFixed(2)} ${unit}`;
+        caption.textContent = `${source.manifest.model ?? 'HRRR'} model source | north up | ${time.toFixed(0)} s\n${state.field}: blue ${low.toFixed(2)} -> red ${high.toFixed(2)} ${unit}`;
         caption.style.whiteSpace = 'pre-line';
     }
 }

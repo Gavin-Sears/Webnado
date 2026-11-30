@@ -32,15 +32,21 @@ export const domains = {
     storm: [12800, 6400, 12800],
     local: [3200, 1600, 3200],
     supercell: [64000, 18000, 64000],
-    'storm-focus': [32000, 18000, 32000]
+    'storm-focus': [32000, 18000, 32000],
+    hurricane: [384000, 18000, 384000]
 } as const;
-const requestedDomain = new URLSearchParams(window.location.search).get('domain')
-    ?? (['elreno', 'hrrr'].includes(new URLSearchParams(window.location.search).get('case') ?? '') ? 'supercell' : 'storm');
+const weatherQuery = new URLSearchParams(window.location.search);
+const weatherCase = weatherQuery.get('case');
+const hurricaneCase = weatherCase === 'hurricane' || weatherCase === 'hurricane-hindcast';
+const atmosphericCase = hurricaneCase || weatherCase === 'elreno' || weatherCase === 'hrrr';
+const requestedDomain = hurricaneCase ? 'hurricane' : weatherQuery.get('domain')
+    ?? (atmosphericCase ? 'supercell' : 'storm');
 export const domainName = Object.hasOwn(domains, requestedDomain) ? requestedDomain as keyof typeof domains : 'storm';
 const [domainX, domainY, domainZ] = domains[domainName];
-const weatherQuery = new URLSearchParams(window.location.search);
-const spatialCase = weatherQuery.get('case') === 'hrrr';
-export const tkeModelName = weatherQuery.get('tke') === 'deardorff' ? 'deardorff' : 'legacy';
+const spatialCase = weatherCase === 'hrrr' || weatherCase === 'hurricane-hindcast';
+export const tkeModelName = (weatherQuery.get('tke') ?? (hurricaneCase ? 'deardorff' : 'legacy')) === 'deardorff'
+    ? 'deardorff' : 'legacy';
+const scalarPrecision = weatherQuery.get('state') ?? (hurricaneCase ? '32' : '16');
 const atmosphericTke = tkeModelName === 'deardorff';
 
 // Declared this way so minification keeps values that only shaders use
@@ -54,19 +60,22 @@ export const constants = {
     domainY,
     domainZ,
 
-    atmosphereSlices: domainName === 'supercell' || domainName === 'storm-focus' ? 256 : 64,
-    freeSlipGround: Number(domainName === 'supercell' || domainName === 'storm-focus'),
+    atmosphereSlices: ['supercell', 'storm-focus', 'hurricane'].includes(domainName) ? 256 : 64,
+    freeSlipGround: Number(['supercell', 'storm-focus', 'hurricane'].includes(domainName)),
     spatialWeather: Number(spatialCase),
-    preciseScalars: Number(weatherQuery.get('state') === '32'),
-    scalarFormat: weatherQuery.get('state') === '32' ? 'rgba32float' as const : 'rgba16float' as const,
+    initialWeatherOnly: Number(spatialCase && weatherQuery.get('weatherMode') === 'initial'),
+    hurricane: Number(hurricaneCase),
+    oceanTemperature: weatherQuery.get('ocean') === 'cool' ? 296.15 : 303.15,
+    preciseScalars: Number(scalarPrecision === '32'),
+    scalarFormat: scalarPrecision === '32' ? 'rgba32float' as const : 'rgba16float' as const,
     // Deardorff coefficients: https://doi.org/10.1175/MWR-2847.1
     tkeViscosity: atmosphericTke ? 0.1 : 0.2,
     tkeDissipation: atmosphericTke ? 0.7 : 0.2,
     tkeGeometricLength: Number(atmosphericTke),
     tkeScalarMixing: atmosphericTke ? 1 : 0.1,
-    anelasticAir: Number(['elreno', 'hrrr'].includes(new URLSearchParams(window.location.search).get('case') ?? '')
-        && (weatherQuery.get('projection') ?? (spatialCase ? 'anelastic' : 'volume')) === 'anelastic'),
-    velocityFormat: (weatherQuery.get('precision') ?? (spatialCase ? '32' : '16')) === '32'
+    anelasticAir: Number(atmosphericCase
+        && (weatherQuery.get('projection') ?? (spatialCase || hurricaneCase ? 'anelastic' : 'volume')) === 'anelastic'),
+    velocityFormat: (weatherQuery.get('precision') ?? (spatialCase || hurricaneCase ? '32' : '16')) === '32'
         ? 'rgba32float' as const : 'rgba16float' as const,
     dustSeedRadius: Math.min(1200, 0.15 * domainX),
 

@@ -43,8 +43,10 @@ def serve(root, host, port, origin):
                 length = int(self.headers.get('Content-Length', 0))
                 if not 0 < length < 4096:
                     raise ValueError('Invalid request size')
-                settings = validate(json.loads(self.rfile.read(length)))
-                key = identifier(settings)
+                request = json.loads(self.rfile.read(length))
+                settings = validate(request)
+                initial = request.get('initial') is True
+                key = identifier(settings, frames=1 if initial else 3)
                 with lock:
                     if (root / key / 'manifest.json').exists():
                         return self.reply(200, {'id':key, 'status':'ready', 'manifest':f'data/{key}/manifest.json'})
@@ -72,7 +74,10 @@ def serve(root, host, port, origin):
                     def progress(message):
                         with lock: jobs[key].update(status='working', message=message)
                     try:
-                        prepare(settings, root, progress)
+                        if initial:
+                            prepare(settings, root, progress, frames=1)
+                        else:
+                            prepare(settings, root, progress)
                         with lock: jobs[key].update(status='ready', manifest=f'data/{key}/manifest.json')
                     except Exception as error:
                         with lock: jobs[key].update(status='failed', message=str(error))
