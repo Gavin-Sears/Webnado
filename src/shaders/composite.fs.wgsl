@@ -150,12 +150,11 @@ fn main(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
     if (params.compareMode == 2u) {
         let picture = splitPicture(uv);
         if (abs(uv.x - 0.5) < 0.002 || picture.z < 0.5) {
-            let sky = textureLoad(sceneColor, vec2i(fullSize.x / 2, 1), 0).rgb;
-            return vec4f(linearToSrgb(ACESToneMap(sky)), 1.0);
+            return vec4f(linearToSrgb(ACESToneMap(horizonColor)), 1.0);
         }
         let scenePx = min(vec2i(picture.xy * vec2f(fullSize)), fullSize - 1);
         let cloud = volumeBilinear(uv, lowSize);
-        let scene = textureLoad(sceneColor, scenePx, 0).rgb;
+        let scene = clipToDomain(scenePx, fullSize, textureLoad(sceneColor, scenePx, 0).rgb);
         return vec4f(linearToSrgb(ACESToneMap(scene * cloud.a + cloud.rgb)), 1.0);
     }
 
