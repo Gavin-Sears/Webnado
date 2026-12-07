@@ -347,30 +347,27 @@ export function buildDemoControls(stage: Stage, renderer: VolumetricRenderer) {
     run.append(pause, restart);
 
     const compareLabel = element('label', 'demo-check');
-    const compare = element('input');
-    compare.type = 'checkbox';
-    if (saved.compare) groundTruth.set(true);
-    compare.checked = groundTruth.enabled;
-    // The lab folder draws the same two views. Here the checkbox is the switch,
-    // and it can only show a right-hand cube when 3D weather is already loaded.
-    const labels = element('div', 'ground-split-labels');
-    labels.innerHTML = '<span>Solver</span><span>WRF / NOAA</span>';
-    document.body.append(labels);
-    const showSplit = () => {
-        const split = groundTruth.enabled && !!weather.spatial;
-        renderer.setGroundTruthSplit(split);
-        document.body.classList.toggle('ground-split', split);
-    };
-    compare.addEventListener('change', () => {
-        groundTruth.set(compare.checked);
-        saveDemoState({ compare: compare.checked });
+    if (weather.spatial) {
+        const compare = element('input');
+        compare.type = 'checkbox';
+        if (saved.compare) groundTruth.set(true);
+        compare.checked = groundTruth.enabled;
+        const labels = element('div', 'ground-split-labels');
+        labels.innerHTML = '<span>Solver</span><span>WRF / NOAA</span>';
+        document.body.append(labels);
+        const showSplit = () => {
+            renderer.setGroundTruthSplit(groundTruth.enabled);
+            document.body.classList.toggle('ground-split', groundTruth.enabled);
+        };
+        compare.addEventListener('change', () => {
+            groundTruth.set(compare.checked);
+            saveDemoState({ compare: compare.checked });
+            showSplit();
+        });
+        compare.title = 'Show the whole solver cube beside the loaded NOAA cube.';
         showSplit();
-    });
-    compare.title = weather.spatial
-        ? 'Show the whole solver cube beside the loaded NOAA cube.'
-        : 'A sounding has no NOAA volume for the right view. Open a 3D weather case first.';
-    showSplit();
-    compareLabel.append(compare, element('span', '', 'Compare with ground truth'));
+        compareLabel.append(compare, element('span', '', 'Compare with ground truth'));
+    }
 
     const status = element('p', 'demo-status');
     status.setAttribute('role', 'status');
@@ -380,7 +377,7 @@ export function buildDemoControls(stage: Stage, renderer: VolumetricRenderer) {
     labUrl.searchParams.set('lab', '');
     lab.href = labUrl.href;
 
-    body.append(locationWeather, storms, views, run, compareLabel, status, lab);
+    body.append(locationWeather, storms, views, run, ...(weather.spatial ? [compareLabel] : []), status, lab);
     document.body.append(panel);
 
     const refresh = () => {
