@@ -64,7 +64,7 @@ struct OutflowFace {
 }
 
 fn outflowFace(index: u32) -> OutflowFace {
-    let dims = vec3u(gridDims);
+    const dims = vec3u(gridDims);
     var face: OutflowFace;
     face.index = index;
     var side: u32;

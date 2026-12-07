@@ -307,7 +307,7 @@ fn spatialSurface(position: vec3f) -> vec4f {
 // Layout: x faces [side][y][z], then z faces [side][y][x].
 fn weatherFaceIndex(cell: vec3i, axis: i32) -> u32 {
     let side = select(0u, 1u, cell[axis] != 0);
-    let dims = vec3u(gridDims);
+    const dims = vec3u(gridDims);
     if (axis == 0) {
         return (side * dims.y + u32(cell.y)) * dims.z + u32(cell.z);
     }
