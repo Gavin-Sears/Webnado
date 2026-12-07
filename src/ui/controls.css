@@ -324,16 +324,179 @@
     display: none;
 }
 
-.weather-source-panel {
+/* Advanced → Compare with ground truth. The canvases are the profile graphs
+   (profile_graphs.ts). The labels sit over the two full views and stay out
+   of the 320 px control panel. */
+.ground-graph-mount {
+    padding: 0 14px 10px;
+}
+
+.ground-graphs canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin-top: 8px;
+}
+
+.ground-split-labels {
+    display: none;
+}
+
+body.ground-split .ground-split-labels {
     position: fixed;
-    bottom: 16px;
+    top: 12px;
+    left: 0;
+    right: 320px;
+    z-index: 2;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    pointer-events: none;
+    color: #e8eef2;
+    font: 600 14px/1 system-ui, sans-serif;
+    text-align: center;
+    text-shadow: 0 1px 2px #000;
+}
+
+.live-profiles {
+    position: fixed;
+    top: 16px;
     left: 16px;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     padding: 12px;
     border: 1px solid #34414c;
     background: #0c1014f2;
     color: #dce8ed;
-    font: 10px/1.5 Consolas, monospace;
+}
+
+.live-profiles canvas {
+    display: block;
+    width: 340px;
+    height: 220px;
+}
+
+.weather-source-panel {
+    position: fixed;
+    bottom: 16px;
+    left: 16px;
+    max-width: min(820px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    overflow: auto;
+    padding: 12px;
+    border: 1px solid #34414c;
+    background: #0c1014f2;
+    color: #dce8ed;
+    font: 12px/1.45 system-ui, sans-serif;
     z-index: 2;
+}
+
+.weather-compare {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.weather-compare figure {
+    margin: 0;
+}
+
+.weather-kicker {
+    margin-bottom: 10px;
+    color: #f2f6f8;
+    font: 600 15px/1.3 system-ui, sans-serif;
+}
+
+.weather-note {
+    max-width: 760px;
+    margin-top: 10px;
+    color: #c5d3db;
+    font: 13px/1.45 system-ui, sans-serif;
+}
+
+.weather-maps,
+.weather-charts-block {
+    background: #0c1014;
+}
+
+.weather-charts-block {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid #34414c;
+}
+
+.weather-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-bottom: 10px;
+    color: #c5d3db;
+    font: 12px/1.3 system-ui, sans-serif;
+}
+
+.weather-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.weather-legend .swatch {
+    width: 14px;
+    height: 8px;
+    display: inline-block;
+}
+
+.weather-legend .band { background: rgba(125, 168, 196, 0.7); }
+.weather-legend .mean { height: 2px; background: #e0c48a; }
+.weather-legend .sim { width: 8px; height: 8px; border-radius: 50%; background: #f4f7f8; }
+.weather-legend .reference { background: rgba(197, 204, 210, 0.9); }
+.weather-legend .solver { background: #3ec6e0; }
+.weather-legend .cut { height: 2px; background: #e0c48a; }
+
+.weather-compare canvas {
+    display: block;
+    width: 176px;
+    height: 176px;
+    background: #070b10;
+    image-rendering: pixelated;
+}
+
+.weather-compare canvas.weather-plan {
+    width: 280px;
+    height: 280px;
+    image-rendering: pixelated;
+    background: #071018;
+}
+
+.weather-compare canvas.weather-section {
+    width: 420px;
+    height: 255px;
+    image-rendering: auto;
+    background: #071018;
+}
+
+.weather-compare canvas.weather-profile {
+    image-rendering: auto;
+}
+
+.weather-compare figcaption {
+    margin-top: 4px;
+    color: #9eafb9;
+    font: 11px/1.3 system-ui, sans-serif;
+}
+
+.weather-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.weather-metrics canvas {
+    width: 340px;
+    height: 180px;
+    background: #070b10;
 }
 
 @media (max-width: 480px) {

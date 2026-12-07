@@ -22,7 +22,8 @@ struct RaymarchParams {
     msAttenuation: f32,
     msContribution: f32,
     msEccentricity: f32,
-    blueNoiseToggle: u32
+    blueNoiseToggle: u32,
+    compareMode: u32        // 1 overlays both clouds. 2 shows the whole solver and the whole NOAA view side by side.
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
@@ -36,6 +37,7 @@ struct RaymarchParams {
 @group(0) @binding(8) var dustVelocity: texture_3d<f32>; // debug views only
 @group(0) @binding(9) var dustDensity: texture_3d<f32>;  // debug views only
 @group(0) @binding(10) var blueNoise: texture_2d<f32>;   // tiling blue noise, 0-1 range in r
+@group(0) @binding(11) var referenceCloud: texture_3d<f32>; // NOAA condensate, g/kg, same box as thermo
 
 const pi = 3.14159265;
 const earlyExitTransmittance = 0.01;
@@ -74,10 +76,21 @@ fn sampleThermo(uvw: vec3f) -> vec4f {
 }
 
 // Fraction of light blocked per meter at a point (1/m)
-fn extinctionAt(world: vec3f) -> f32 {
+fn referenceAmount(uvw: vec3f) -> f32 {
+    if (params.compareMode != 1u) { return 0.0; }
+    return max(sampleVolume(referenceCloud, uvw).x, 0.0);
+}
+
+fn extinctionAt(world: vec3f, pane: u32) -> f32 {
     let uvw = (world - domainMin) / domainSize;
     let q = sampleThermo(uvw);
-    return max((q.z + q.w) * params.extinction, 0.0);
+    var amount = max(q.z + q.w, 0.0);
+    if (params.compareMode == 1u) {
+        amount = amount + referenceAmount(uvw);
+    } else if (params.compareMode == 2u && pane == 1u) {
+        amount = max(sampleVolume(referenceCloud, uvw).x, 0.0);
+    }
+    return max(amount * params.extinction, 0.0);
 }
 
 // How much scattered light goes cosTheta away from its original direction. Integrates to 1 over the sphere.
@@ -91,12 +104,12 @@ fn henyeyGreenstein(cosTheta: f32, g: f32) -> f32 {
 
 // Optical depth (unitless) between a point and the sun. 
 // exp(-depth) is the fraction of sunlight that arrives.
-fn sunOpticalDepth(world: vec3f, offset: f32) -> f32 {
+fn sunOpticalDepth(world: vec3f, offset: f32, pane: u32) -> f32 {
     let distance = min(intersectDomain(world, params.sunDir).y, params.shadowDistance);
     let stepSize = distance / f32(params.shadowSteps);
     var opticalDepth = 0.0;
     for (var i = 0u; i < params.shadowSteps; i++) {
-        opticalDepth += extinctionAt(world + params.sunDir * ((f32(i) + offset) * stepSize));
+        opticalDepth += extinctionAt(world + params.sunDir * ((f32(i) + offset) * stepSize), pane);
     }
     return opticalDepth * stepSize;
 }
@@ -105,8 +118,8 @@ const maxOctaves = 8u;
 
 // Sun lighting and shadows
 // additional octaves are dimmer (contribution), see thinner shadows (attenuation), and scatter more evenly (eccentricity)
-fn inScattered(world: vec3f, phases: array<f32, maxOctaves>, shadowOffset: f32) -> vec3f {
-    let depth = sunOpticalDepth(world, shadowOffset);
+fn inScattered(world: vec3f, phases: array<f32, maxOctaves>, shadowOffset: f32, pane: u32) -> vec3f {
+    let depth = sunOpticalDepth(world, shadowOffset, pane);
     var sun = 0.0;
     var contribution = 1.0;
     var attenuation = 1.0;
@@ -175,7 +188,7 @@ fn rayCellLength(dir: vec3f) -> f32 {
     return select(cellSize.x, 1.0 / length(dir / cellSize), ${hurricane} != 0);
 }
 
-fn march(origin: vec3f, dir: vec3f, tStart: f32, tEnd: f32, jitter: f32) -> MarchResult {
+fn march(origin: vec3f, dir: vec3f, tStart: f32, tEnd: f32, jitter: f32, pane: u32) -> MarchResult {
     // StepSize becomes larger if we can't reach the end
     let stepSize = max(params.stepCells * rayCellLength(dir), (tEnd - tStart) / f32(params.maxSteps));
     let invDir = safeInverse(dir);
@@ -205,7 +218,7 @@ fn march(origin: vec3f, dir: vec3f, tStart: f32, tEnd: f32, jitter: f32) -> Marc
             }
         }
 
-        let extinction = extinctionAt(world);
+        let extinction = extinctionAt(world, pane);
         if (extinction > 0.0) {
             // Fraction of light that makes it through this step unblocked (Beer-Lambert)
             // Notice that the scene (tEnd) can stop the ray as well
@@ -217,7 +230,19 @@ fn march(origin: vec3f, dir: vec3f, tStart: f32, tEnd: f32, jitter: f32) -> Marc
             // That fraction is at most 1, so long steps can't over-brighten (Hillaire 2015).
             // Dust will eventually require albedo
             let weight = transmittance * (1.0 - stepTransmittance);
-            light += weight * inScattered(world, phases, shadowOffset);
+            var scattered = inScattered(world, phases, shadowOffset, pane);
+            if (params.compareMode == 1u) {
+                let uvw = (world - domainMin) / domainSize;
+                let q = sampleThermo(uvw);
+                let ours = max(q.z + q.w, 0.0);
+                let noaa = referenceAmount(uvw);
+                let share = ours / max(ours + noaa, 1e-4);
+                // Gray is NOAA. Cyan is our solver. A mix is where both have cloud.
+                scattered *= mix(vec3f(0.62, 0.64, 0.66), vec3f(0.25, 0.85, 0.95), share);
+            } else if (params.compareMode == 2u && pane == 1u) {
+                scattered *= vec3f(0.72, 0.76, 0.80);
+            }
+            light += weight * scattered;
             depthSum += weight * t;
             weightSum += weight;
             transmittance *= stepTransmittance;
@@ -367,6 +392,20 @@ fn fullResPixel(pixel: vec2i, fullSize: vec2i) -> vec2i {
     return min(vec2i((vec2f(pixel) + 0.5) * scale), fullSize - 1);
 }
 
+// Fits one full camera view into the left or the right half.
+// A half of this wide canvas is too narrow for the full frame's aspect, so
+// the picture keeps its proportions and sits in the middle band: full width
+// of the half, half of its height. uv.y 0.25 and 0.75 are the top and bottom
+// of that band. xy is the full-frame uv used to build the ray. z is 1 inside
+// the picture and 0 in the bars. composite.fs.wgsl has the same mapping and
+// samples the ground there, so the clouds stay on the ground.
+fn splitPicture(uv: vec2f) -> vec3f {
+    let localX = select(uv.x * 2.0, (uv.x - 0.5) * 2.0, uv.x >= 0.5);
+    let imageY = (uv.y - 0.25) * 2.0;
+    let inside = select(0.0, 1.0, imageY >= 0.0 && imageY <= 1.0);
+    return vec3f(localX, clamp(imageY, 0.0, 1.0), inside);
+}
+
 struct RaymarchOutput {
     @location(0) color: vec4f,
     @location(1) depth: f32
@@ -402,10 +441,22 @@ fn main(@builtin(position) fragCoord: vec4f) -> RaymarchOutput {
     let fullSize = vec2i(textureDimensions(sceneDepth));
     let pixel = fullResPixel(vec2i(fragCoord.xy), fullSize);
     let uv = (vec2f(pixel) + 0.5) / vec2f(fullSize);
-    let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    var ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 
     let rayUv = fragCoord.xy / vec2f(params.targetSize);
-    let rayNdc = vec2f(rayUv.x * 2.0 - 1.0, 1.0 - rayUv.y * 2.0);
+    var rayNdc = vec2f(rayUv.x * 2.0 - 1.0, 1.0 - rayUv.y * 2.0);
+    var depthPixel = pixel;
+    var pane = 0u;
+    if (params.compareMode == 2u) {
+        let picture = splitPicture(rayUv);
+        if (abs(rayUv.x - 0.5) < 0.002 || picture.z < 0.5) {
+            return RaymarchOutput(vec4f(0.0, 0.0, 0.0, 1.0), noHitDepth);
+        }
+        rayNdc = vec2f(picture.x * 2.0 - 1.0, 1.0 - picture.y * 2.0);
+        ndc = rayNdc;
+        depthPixel = min(vec2i(picture.xy * vec2f(fullSize)), fullSize - 1);
+        pane = select(0u, 1u, rayUv.x >= 0.5);
+    }
     let farPoint = camera.invViewProjMat * vec4f(rayNdc, 1.0, 1.0);
 
     let origin = camera.cameraPos;
@@ -421,7 +472,7 @@ fn main(@builtin(position) fragCoord: vec4f) -> RaymarchOutput {
     }
 
     // stop at opaque scene geometry
-    let depth = textureLoad(sceneDepth, pixel, 0);
+    let depth = textureLoad(sceneDepth, depthPixel, 0);
     if (depth < 1.0) {
         let scenePoint = camera.invViewProjMat * vec4f(ndc, depth, 1.0);
         hit.y = min(hit.y, length(scenePoint.xyz / scenePoint.w - origin));
@@ -433,6 +484,6 @@ fn main(@builtin(position) fragCoord: vec4f) -> RaymarchOutput {
     if (params.debugView != 0u) {
         return RaymarchOutput(debugMarch(origin, dir, hit.x, hit.y), hit.x);
     }
-    let result = march(origin, dir, hit.x, hit.y, jitterAt(fragCoord.xy));
+    let result = march(origin, dir, hit.x, hit.y, jitterAt(fragCoord.xy), pane);
     return RaymarchOutput(result.color, result.depth);
 }

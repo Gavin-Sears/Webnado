@@ -1,4 +1,10 @@
-"""Extract an authentic regional HRRR state without downloading the whole model file."""
+"""Extract an authentic regional HRRR state without downloading the whole model file.
+
+A previous export is reused when the npz and its .source.json name the same
+URL, forecast hour, and center. An empty cache directory is not a finished
+export. Requests ignore HTTP_PROXY: the dev-server proxy answers NOAA's S3
+host with 403, and a direct connection to the public AWS bucket succeeds.
+"""
 
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
@@ -32,6 +38,15 @@ def arguments():
     parser.add_argument('--python-packages', type=Path)
     parser.add_argument('--levels', type=int, nargs='+', default=list(range(1, 51)))
     return parser.parse_args()
+
+
+def already_exported(args, url):
+    meta_path = args.output.with_suffix('.source.json')
+    if not args.output.exists() or args.output.stat().st_size == 0 or not meta_path.exists():
+        return False
+    meta = json.loads(meta_path.read_text())
+    return (meta.get('source') == url and meta.get('forecastHours') == args.forecast
+            and meta.get('center') == [args.latitude, args.longitude])
 
 
 def inventory(text):
@@ -69,7 +84,13 @@ _session = threading.local()
 
 def session():
     if not hasattr(_session, 'value'):
-        _session.value = requests.Session()
+        # Ignore HTTP_PROXY. The dev-server proxy answers NOAA's S3 host with
+        # 403, while a direct connection to the public AWS bucket succeeds.
+        # Same rule as directEnv() in tools/custom-case-job.mjs.
+        value = requests.Session()
+        value.trust_env = False
+        value.headers['User-Agent'] = 'webnado-hrrr-export/1.0'
+        _session.value = value
     return _session.value
 
 
@@ -151,8 +172,11 @@ def main():
     cache = args.cache / args.date / name
     cache.mkdir(parents=True, exist_ok=True)
     index_path = cache / 'inventory.idx'
-    if not index_path.exists():
-        response = requests.get(url + '.idx', timeout=30)
+    if already_exported(args, url):
+        print(f'Reusing {args.output}', flush=True)
+        return
+    if not index_path.exists() or index_path.stat().st_size == 0:
+        response = session().get(url + '.idx', timeout=30)
         response.raise_for_status()
         index_path.write_text(response.text)
     records = inventory(index_path.read_text())

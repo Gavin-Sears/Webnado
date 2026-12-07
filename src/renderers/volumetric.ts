@@ -2,6 +2,7 @@ import { GUI } from 'lil-gui';
 
 import * as renderer from '../renderer';
 import * as shaders from '../shaders/shaders';
+import { constants } from '../shaders/shaders';
 import { Stage } from '../stage/stage';
 import { fillTestVolume } from './test_volume';
 import { help } from '../ui/help';
@@ -148,6 +149,14 @@ export class VolumetricRenderer extends renderer.Renderer {
     private boundBlueNoise: GPUTexture | undefined;
     private boundVolume: GPUTexture | undefined;
     private boundDustVersion = -1;
+    private boundReference: GPUTextureView | undefined;
+    private referenceTexture: GPUTexture;
+    private referenceView: GPUTextureView;
+    private compareEnabled = false;
+    private overlayCompare = false;
+    private splitCompare = false;
+    private referenceClock = -1;
+    private referenceUploadedAt = 0;
     private raymarchBindGroups: GPUBindGroup[] = [];    // by 2 * thermo.index + velocity.index
     private compositeBindGroups: GPUBindGroup[] = [];
 
@@ -209,6 +218,14 @@ export class VolumetricRenderer extends renderer.Renderer {
         });
 
         this.linearSampler = device.createSampler({ label: "volume linear sampler", magFilter: "linear", minFilter: "linear" });
+        this.referenceTexture = device.createTexture({
+            label: "NOAA reference cloud",
+            size: [1, 1, 1],
+            dimension: "3d",
+            format: "r32float",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+        });
+        this.referenceView = this.referenceTexture.createView();
         this.paramsBuffer = device.createBuffer({
             label: "raymarch params",
             size: PARAMS_SIZE,
@@ -366,6 +383,7 @@ export class VolumetricRenderer extends renderer.Renderer {
         this.brickTexture.destroy();
         this.paramsBuffer.destroy();
         this.blueNoiseTexture.destroy();
+        this.referenceTexture.destroy();
         this.cloudDepthTexture?.destroy();
         this.historyTextures.forEach(texture => texture.destroy());
         this.temporalParamsBuffer.destroy();
@@ -411,7 +429,8 @@ export class VolumetricRenderer extends renderer.Renderer {
         const depth = gis.sceneDepthTexture;
 
         if (depth !== this.boundDepth || this.blueNoiseTexture !== this.boundBlueNoise
-            || this.boundDustVersion !== fields.dustStorageVersion) {
+            || this.boundDustVersion !== fields.dustStorageVersion
+            || this.referenceView !== this.boundReference) {
             this.bricksBindGroups = Array.from({ length: 2 }, (_, i) => device.createBindGroup({
                 label: `bricks ${i}`,
                 layout: this.bricksPipeline.getBindGroupLayout(0),
@@ -435,7 +454,8 @@ export class VolumetricRenderer extends renderer.Renderer {
                     { binding: 7, resource: fields.obstacleView },
                     { binding: 8, resource: fields.dustVelocity.view((i >> 2) & 1) },
                     { binding: 9, resource: fields.dustDensity.view((i >> 3) & 1) },
-                    { binding: 10, resource: this.blueNoiseView }
+                    { binding: 10, resource: this.blueNoiseView },
+                    { binding: 11, resource: this.referenceView }
                 ]
             }));
         }
@@ -451,7 +471,8 @@ export class VolumetricRenderer extends renderer.Renderer {
                         { binding: 0, resource: { buffer: camera.uniformsBuffer } },
                         { binding: 1, resource: colorView },
                         { binding: 2, resource: depthView },
-                        { binding: 3, resource: view }
+                        { binding: 3, resource: view },
+                        { binding: 4, resource: { buffer: this.paramsBuffer } }
                     ]
                 }));
         }
@@ -474,8 +495,98 @@ export class VolumetricRenderer extends renderer.Renderer {
         this.boundColor = color;
         this.boundDepth = depth;
         this.boundBlueNoise = this.blueNoiseTexture;
+        this.boundReference = this.referenceView;
         this.boundVolume = this.volumeTexture;
         this.boundDustVersion = fields.dustStorageVersion;
+    }
+
+    // The world view draws NOAA in gray and our cloud in cyan while the comparison panel is open.
+    setReferenceCompare(enabled: boolean) {
+        this.overlayCompare = enabled;
+        this.syncCompare();
+    }
+
+    // Two complete views, not one camera cut in half. compareMode 2 in
+    // raymarch.fs.wgsl draws the whole solver cube on the left and the whole
+    // NOAA reference volume on the right. The right volume is whichever packed
+    // HRRR cube the page loaded. uploadReference blends its hourly frames on
+    // the solver clock, for any location.
+    setGroundTruthSplit(enabled: boolean) {
+        this.splitCompare = enabled;
+        this.syncCompare();
+    }
+
+    private syncCompare() {
+        const enabled = this.overlayCompare || this.splitCompare;
+        if (enabled === this.compareEnabled) return;
+        this.compareEnabled = enabled;
+        this.referenceClock = -1;
+        this.referenceUploadedAt = 0;
+    }
+
+    // Pack cloud + rain from the spatial cube into the reference texture.
+    // The blend follows the solver clock, and the texture is rewritten about
+    // once a second while that clock moves. At 15 minutes of a 3600 s hour
+    // the sample is a quarter of the way from frame 0 to frame 1, and a minute
+    // later it has moved on. A one-frame snapshot has no following hour, so
+    // its picture stays put. This is the NOAA picture on the right. The same
+    // path runs for every loaded location. It does not read a local WRF file.
+    private uploadReference() {
+        const spatial = this.stage.weather.spatial;
+        if (!this.compareEnabled || !spatial) return;
+        const seconds = Math.max(0, this.stage.solver.storm.elapsed);
+        const interval = Math.max(spatial.manifest.intervalSeconds, 1);
+        const last = Math.max(0, spatial.manifest.frames - 1);
+        const position = Math.min(seconds / interval, last);
+        const frame = Math.min(Math.floor(position), last);
+        const moved = Math.abs(position - this.referenceClock) > 1e-3;
+        const waited = performance.now() - this.referenceUploadedAt >= 1000;
+        const frameChanged = this.referenceClock >= 0 && frame !== Math.floor(this.referenceClock);
+        if (this.referenceTexture.width > 1 && this.referenceClock >= 0 && !frameChanged && !(moved && waited)) return;
+        const later = Math.min(frame + 1, last);
+        const blend = later === frame ? 0 : position - frame;
+        const width = 64;
+        const height = 32;
+        const depth = 64;
+        const data = new Float32Array(width * height * depth);
+        try {
+            for (let z = 0; z < depth; z++) {
+                const south = ((z + 0.5) / depth - 0.5) * constants.domainZ;
+                for (let y = 0; y < height; y++) {
+                    const meters = (y + 0.5) / height * constants.domainY;
+                    for (let x = 0; x < width; x++) {
+                        const east = ((x + 0.5) / width - 0.5) * constants.domainX;
+                        const earlier = spatial.sample(east, meters, south, frame);
+                        const next = spatial.sample(east, meters, south, later);
+                        const amount = (earlier.cloud + earlier.rain) * (1 - blend) + (next.cloud + next.rain) * blend;
+                        data[(z * height + y) * width + x] = amount;
+                    }
+                }
+            }
+        } catch {
+            this.referenceUploadedAt = performance.now();
+            return;
+        }
+        const device = renderer.device;
+        if (this.referenceTexture.width === 1) {
+            this.referenceTexture.destroy();
+            this.referenceTexture = device.createTexture({
+                label: "NOAA reference cloud",
+                size: [width, height, depth],
+                dimension: "3d",
+                format: "r32float",
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+            });
+            this.referenceView = this.referenceTexture.createView();
+        }
+        device.queue.writeTexture(
+            { texture: this.referenceTexture },
+            data,
+            { bytesPerRow: width * 4, rowsPerImage: height },
+            { width, height, depthOrArrayLayers: depth }
+        );
+        this.referenceClock = position;
+        this.referenceUploadedAt = performance.now();
     }
 
     // In the layout of RaymarchParams
@@ -498,7 +609,7 @@ export class VolumetricRenderer extends renderer.Renderer {
         u[15] = Math.max(1, Math.round(this.quality.shadowSteps));
         f[16] = this.shadowDistance;
         u[17] = this.animateJitter ? 64 : 1;
-        u[18] = this.brickSkipping ? 1 : 0;
+        u[18] = this.brickSkipping && !this.compareEnabled ? 1 : 0;
         u[19] = DEBUG_VIEWS[this.debugView];
         f[20] = this.debugScale;
         u[21] = this.debugBoost ? 1 : 0;
@@ -508,6 +619,7 @@ export class VolumetricRenderer extends renderer.Renderer {
         f[24] = ms.contribution;
         f[25] = ms.eccentricity;
         u[26] = this.blueNoiseToggle && this.blueNoiseLoaded ? 1 : 0;
+        u[27] = this.splitCompare ? 2 : this.overlayCompare ? 1 : 0;
         renderer.device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
     }
 
@@ -529,12 +641,13 @@ export class VolumetricRenderer extends renderer.Renderer {
 
         this.updateVolumeTarget();
         gis.render(camera); // Three submits this itself
+        this.uploadReference();
         this.writeParams();
 
         const encoder = device.createCommandEncoder({ label: "frame" });
 
         const advanced = solver.step(encoder);
-        const useTemporal = this.temporal.enabled && this.debugView === 'off';
+        const useTemporal = this.temporal.enabled && this.debugView === 'off' && !this.compareEnabled;
         // A reset or moving window breaks the previous frame's world-space correspondence.
         if (!useTemporal || solver.resetVersion !== this.historyResetVersion
             || solver.storm.windowEast !== this.historyWindowEast
