@@ -220,7 +220,7 @@ async function runTests() {
     for (let i = 0; i < constants.atmosphereSlices; i++) column[i * 8 + 6] = 1.2;
     weather.setAtmosphere(column);
     fields.setObstacles(groundMask());
-    const solver = new FluidSolver(fields, weather);
+    const solver = await FluidSolver.create(fields, weather);
     const fresh = async () => {
         solver.storm.enabled = false;
         solver.storm.followStorm = false;

@@ -1,6 +1,7 @@
 import { Profiler } from './profiler';
 import { Stage } from './stage/stage';
 import { constants } from './shaders/shaders';
+import { activeProfile } from './platform';
 
 export var canvas: HTMLCanvasElement;
 export var canvasFormat: GPUTextureFormat;
@@ -16,7 +17,7 @@ const MAX_FRAMES_IN_FLIGHT = 2;
 let stopped = false;
 
 // Only the first failure is shown
-export function showFatalError(message: string) {
+export function showFatalError(message: string, error?: unknown) {
     if (stopped) {
         return;
     }
@@ -28,16 +29,29 @@ export function showFatalError(message: string) {
     errorMessageElement.style.color = '#fff';
     document.body.innerHTML = '';
     document.body.appendChild(errorMessageElement);
+
+    const stack = error instanceof Error ? error.stack : undefined;
+    if (stack) {
+        const details = document.createElement('pre');
+        details.textContent = `${stack}\n\n${navigator.userAgent}`;
+        details.style.cssText = 'margin:0 0.8em;color:#aab;font:12px monospace;white-space:pre-wrap;user-select:text';
+        document.body.appendChild(details);
+    }
 }
 
 const MAX_GPU_ERROR_MESSAGES = 20;
 const gpuErrorMessages = new Set<string>();
 let gpuErrorCount = 0;
 let gpuErrorBanner: HTMLElement | undefined;
+let gpuMemoryError: string | undefined;
+let latestGpuError: string | undefined;
+const pendingGpuPipelines = new Map<number, string>();
+let lastCompletedPipeline: string | undefined;
 
 // Logs each message once and keeps a count on screen
 function reportGpuError(message: string) {
     gpuErrorCount++;
+    latestGpuError = message;
 
     if (!gpuErrorMessages.has(message) && gpuErrorMessages.size < MAX_GPU_ERROR_MESSAGES) {
         gpuErrorMessages.add(message);
@@ -58,7 +72,14 @@ function callerStack() {
 }
 
 // Shader compile messages with the offending source line, and pipeline errors with the pipeline's name
-function traceGpuCreation(device: GPUDevice) {
+function traceGpuCreation(device: GPUDevice, trace: boolean) {
+    let pipelineId = 0;
+    const checkRejected = (label: string, error: unknown) => {
+        if (stopped || (error instanceof DOMException && error.name === 'OperationError'
+            && /instance dropped|device lost/i.test(error.message))) return;
+        reportGpuError(`${label}: ${error}`);
+    };
+
     const createShaderModule = device.createShaderModule.bind(device);
     device.createShaderModule = (descriptor) => {
         const module = createShaderModule(descriptor);
@@ -73,22 +94,31 @@ function traceGpuCreation(device: GPUDevice) {
                 const text = `Shader "${descriptor.label ?? ''}" ${m.type}${where}\n${m.message}\n${caller}`;
                 m.type === 'error' ? reportGpuError(text) : console.warn(text);
             }
-        });
+        }).catch(error => checkRejected(`Shader "${module.label}"`, error));
         return module;
     };
 
     const scoped = <D extends GPUObjectDescriptorBase, R>(create: (descriptor: D) => R, describe: (descriptor: D) => string) => (descriptor: D) => {
+        const id = ++pipelineId;
+        const label = describe(descriptor);
+        if (trace) {
+            pendingGpuPipelines.set(id, label);
+            console.info(`WebGPU pipeline requested: ${label}`);
+        }
         device.pushErrorScope('validation');
         device.pushErrorScope('internal');
         const result = create(descriptor);
         const caller = callerStack();
-        for (const scope of [device.popErrorScope(), device.popErrorScope()]) {
-            scope.then(error => {
-                if (error) {
-                    reportGpuError(`${describe(descriptor)}\n${error.message}\n${caller}`);
-                }
-            });
-        }
+        void Promise.all([device.popErrorScope(), device.popErrorScope()]).then(errors => {
+            pendingGpuPipelines.delete(id);
+            for (const error of errors) {
+                if (error) reportGpuError(`${label}\n${error.message}\n${caller}`);
+            }
+            if (trace && errors.every(error => error === null)) {
+                lastCompletedPipeline = label;
+                console.info(`WebGPU pipeline checked: ${label}`);
+            }
+        }).catch(error => checkRejected(label, error));
         return result;
     };
     device.createComputePipeline = scoped(device.createComputePipeline.bind(device),
@@ -97,15 +127,29 @@ function traceGpuCreation(device: GPUDevice) {
         d => `Render pipeline "${d.label ?? ''}" (vertex "${d.vertex.module.label}", fragment "${d.fragment?.module.label ?? 'none'}")`);
 }
 
-function resizeCanvas(entries?: ResizeObserverEntry[]) {
-    const exactSize = entries?.[entries.length - 1].devicePixelContentBoxSize?.[0];
-    const width = exactSize?.inlineSize ?? Math.floor(canvas.clientWidth * window.devicePixelRatio);
-    const height = exactSize?.blockSize ?? Math.floor(canvas.clientHeight * window.devicePixelRatio);
+let pendingSize: [number, number] | undefined;
 
+function observeSize(entries?: ResizeObserverEntry[]) {
+    const ratio = Math.min(window.devicePixelRatio, activeProfile?.maxPixelRatio ?? Infinity);
+    // Chrome's mobile emulation reports this box in CSS pixels
+    const exactSize = ratio === window.devicePixelRatio ? entries?.[entries.length - 1].devicePixelContentBoxSize?.[0] : undefined;
+    const width = exactSize?.inlineSize ?? canvas.clientWidth * ratio;
+    const height = exactSize?.blockSize ?? canvas.clientHeight * ratio;
+    pendingSize = [Math.round(width), Math.round(height)];
+}
+
+function applyPendingSize() {
+    if (!pendingSize) {
+        return;
+    }
     const maxDim = device.limits.maxTextureDimension2D;
-    canvas.width = Math.max(1, Math.min(width, maxDim));
-    canvas.height = Math.max(1, Math.min(height, maxDim));
-
+    const width = Math.max(1, Math.min(pendingSize[0], maxDim));
+    const height = Math.max(1, Math.min(pendingSize[1], maxDim));
+    pendingSize = undefined;
+    if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+    }
     aspectRatio = canvas.width / canvas.height;
 }
 
@@ -149,14 +193,54 @@ export async function initWebGPU() {
         requiredLimits
     });
 
-    device.addEventListener("uncapturederror", event => reportGpuError(event.error.message));
-    traceGpuCreation(device);
+    device.addEventListener("uncapturederror", ({ error }) => {
+        if (error instanceof GPUOutOfMemoryError) {
+            gpuMemoryError = error.message || 'The browser reported a GPU memory allocation failure.';
+        }
+        reportGpuError(error.message || error.constructor.name);
+    });
+    const trace = urlParams.has('gpuTrace');
+    traceGpuCreation(device, trace);
     console.log("GPU limits", Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(GPUSupportedLimits.prototype))
         .filter(([, d]) => d.get).map(([name]) => [name, (device.limits as any)[name]])), "features", [...device.features]);
 
     device.lost.then((info) => {
-        console.error(`WebGPU device lost (${info.reason}): ${info.message}`);
+        const loading = document.querySelector('#loading:not(.done) span');
+        const { gridX, gridY, gridZ, scalarFormat, velocityFormat } = constants;
+        const diagnostics = [
+            new Date().toISOString(),
+            `Stage: ${loading?.textContent || 'Running'}`,
+            `GPU: ${adapter.info.description || adapter.info.device || adapter.info.vendor || 'Unavailable'}`,
+            `Grid: ${gridX} × ${gridY} × ${gridZ} (${scalarFormat} state, ${velocityFormat} velocity)`,
+            `Canvas: ${canvas.width} × ${canvas.height}`,
+            `WebGPU device lost (${info.reason}): ${info.message || 'No message supplied by the browser.'}`,
+            ...(trace ? [
+                `Last pipeline checked: ${lastCompletedPipeline ?? 'None'}`,
+                `Pipelines awaiting checks (${pendingGpuPipelines.size}):\n${[...pendingGpuPipelines.values()].slice(0, 8).join('\n') || 'None'}`
+            ] : []),
+            ...(gpuMemoryError ? [`GPU allocation error: ${gpuMemoryError}`] : []),
+            ...(latestGpuError && latestGpuError !== gpuMemoryError ? [`Last WebGPU error: ${latestGpuError}`] : [])
+        ].join('\n');
+        console.error(diagnostics);
+        if (stopped) return;
         showFatalError("The connection to the GPU was lost. Reload the page to restart.");
+
+        const details = document.createElement('pre');
+        details.textContent = diagnostics;
+        details.style.cssText = 'margin:0.8em;max-height:55vh;overflow:auto;color:#b0d7e4;font:14px monospace;white-space:pre-wrap';
+        document.body.appendChild(details);
+
+        if (urlParams.get('case') === 'hrrr' && (urlParams.get('res') !== 'low' || activeProfile?.maxPixelRatio !== 1)) {
+            const retryUrl = new URL(location.href);
+            retryUrl.searchParams.set('res', 'low');
+            retryUrl.searchParams.set('platform', 'phone');
+
+            const retry = document.createElement('a');
+            retry.textContent = 'Retry with lower GPU load';
+            retry.href = retryUrl.href;
+            retry.style.cssText = 'margin-left:0.8em;color:#b0d7e4';
+            document.body.appendChild(retry);
+        }
     });
 
     context = canvas.getContext("webgpu")!;
@@ -166,8 +250,9 @@ export async function initWebGPU() {
         format: canvasFormat,
     });
 
-    resizeCanvas();
-    const resizeObserver = new ResizeObserver(resizeCanvas);
+    observeSize();
+    applyPendingSize();
+    const resizeObserver = new ResizeObserver(observeSize);
     try {
         // this box also reports display scale changes
         resizeObserver.observe(canvas, { box: "device-pixel-content-box" });
@@ -187,6 +272,7 @@ export abstract class Renderer {
 
     private prevTime = 0;
     private framesInFlight = 0;
+    framesDrawn = 0;
     private frameRequestId: number;
 
     constructor(stage: Stage) {
@@ -223,6 +309,7 @@ export abstract class Renderer {
 
         // Use a try catch so that the screen doesn't just freeze when rendering fails
         try {
+            applyPendingSize();
             profiler?.beginFrame(time);
 
             this.stage.camera.onFrame(this.prevTime === 0 ? 0 : time - this.prevTime);
@@ -231,9 +318,10 @@ export abstract class Renderer {
             this.draw();
 
             profiler?.endFrame(time);
+            this.framesDrawn++;
         } catch (error) {
             console.error(error);
-            showFatalError(`Rendering stopped: ${error}`);
+            showFatalError(`Rendering stopped: ${error}`, error);
             return;
         }
 

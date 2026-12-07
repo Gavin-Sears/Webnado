@@ -4,21 +4,20 @@ fn faceOffset(axis: i32) -> vec3f {
     return offset;
 }
 
-fn sampleFieldComponent(field: texture_3d<f32>, rawPosition: vec3f, axis: i32) -> f32 {
-    let position = phasePosition(rawPosition);
-    if (!dustPhase && (position.x < 0.0 || position.z < 0.0
-        || position.x > f32(gridDims.x) || position.z > f32(gridDims.z))) {
-        if (spatialWeather) {
-            return spatialState(position).wind[axis];
-        }
-        if (axis == 1) {
-            return 0.0;
-        }
+fn outsideWindGrid(position: vec3f) -> bool {
+    return !dustPhase && (position.x < 0.0 || position.z < 0.0
+        || position.x > f32(gridDims.x) || position.z > f32(gridDims.z));
+}
 
-        let wind = quantizeToF16(background(position.y).state.zw);
-        return select(wind.x, wind.y, axis == 2);
+fn exteriorWind(position: vec3f) -> vec3f {
+    if (spatialWeather) {
+        return spatialState(position).wind.xyz;
     }
+    let wind = quantizeToF16(background(position.y).state.zw);
+    return vec3f(wind.x, 0.0, wind.y);
+}
 
+fn interpolateFieldComponent(field: texture_3d<f32>, position: vec3f, axis: i32) -> f32 {
     var upper = vec3f(gridDims - 1);
     upper[axis] = f32(gridDims[axis]);
 
@@ -46,15 +45,27 @@ fn sampleFieldComponent(field: texture_3d<f32>, rawPosition: vec3f, axis: i32) -
     return reference + correction;
 }
 
+fn sampleFieldComponent(field: texture_3d<f32>, rawPosition: vec3f, axis: i32) -> f32 {
+    let position = phasePosition(rawPosition);
+    if (outsideWindGrid(position)) {
+        return exteriorWind(position)[axis];
+    }
+    return interpolateFieldComponent(field, position, axis);
+}
+
 fn sampleComponent(position: vec3f, axis: i32) -> f32 {
     return sampleFieldComponent(velocityIn, position, axis);
 }
 
-fn sampleFieldVelocity(field: texture_3d<f32>, position: vec3f) -> vec3f {
+fn sampleFieldVelocity(field: texture_3d<f32>, rawPosition: vec3f) -> vec3f {
+    let position = phasePosition(rawPosition);
+    if (outsideWindGrid(position)) {
+        return exteriorWind(position);
+    }
     return vec3f(
-        sampleFieldComponent(field, position, 0),
-        sampleFieldComponent(field, position, 1),
-        sampleFieldComponent(field, position, 2)
+        interpolateFieldComponent(field, position, 0),
+        interpolateFieldComponent(field, position, 1),
+        interpolateFieldComponent(field, position, 2)
     );
 }
 
@@ -100,8 +111,14 @@ fn sampleThermo(position: vec3f) -> vec4f {
 }
 
 fn traceField(field: texture_3d<f32>, position: vec3f, dt: f32) -> vec3f {
-    let midpoint = position - 0.5 * dt * sampleFieldVelocity(field, position) / cellSize;
-    let departure = position - dt * sampleFieldVelocity(field, midpoint) / cellSize;
+    // Midpoint rule: sample at the position, then at the midpoint. One call site keeps the shader small.
+    var sample = position;
+    var velocity = vec3f(0);
+    for (var stage = 0; stage < 2; stage++) {
+        velocity = sampleFieldVelocity(field, sample);
+        sample = position - 0.5 * dt * velocity / cellSize;
+    }
+    let departure = position - dt * velocity / cellSize;
     let segments = max(1, i32(ceil(length(departure - position) * 2.0)));
     var previous = position;
 
@@ -128,7 +145,7 @@ fn traceBack(position: vec3f) -> vec3f {
 }
 
 @compute @workgroup_size(8, 8, 4)
-fn advect(@builtin(global_invocation_id) id: vec3u) {
+fn advectVelocity(@builtin(global_invocation_id) id: vec3u) {
     let cell = vec3i(id);
     if (!inside(cell)) {
         return;
@@ -150,6 +167,14 @@ fn advect(@builtin(global_invocation_id) id: vec3u) {
     }
 
     textureStore(velocityOut, cell, vec4f(velocity, 0));
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn advectThermo(@builtin(global_invocation_id) id: vec3u) {
+    let cell = vec3i(id);
+    if (!inside(cell)) {
+        return;
+    }
 
     var thermo = vec4f(0);
 

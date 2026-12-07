@@ -9,6 +9,7 @@ import { DustFluid } from './dust_fluid';
 import { MultigridPressure, type PressureMethod } from './multigrid_pressure';
 import { WarmRain } from './warm_rain';
 import { StormExperiment } from './storm_experiment';
+import { HurricaneExperiment, tropicalAtmosphere } from './hurricane';
 
 import commonSource from './common.wgsl?raw';
 import boundarySource from './boundaries.wgsl?raw';
@@ -36,17 +37,27 @@ const kernelBindings = {
     resetFields: [4, 5, 6, 8, 15],
     clearPressure: [11],
     clearForcing: [19],
-    advect: [0, 1, 2, 3, 4, 5, 6, 29],
-    correctAdvection: [0, 1, 2, 3, 4, 5, 6, 7, 16],
+    advectVelocity: [0, 1, 3, 4, 5],
+    advectThermo: [0, 1, 2, 3, 4, 6, 29],
+    correctVelocityAdvection: [0, 1, 3, 4, 5, 16],
+    correctThermoAdvection: [0, 2, 3, 4, 6, 7, 16],
     shiftStormWindow: [1, 2, 4, 5, 6, 14, 15, 29],
-    surfaceExchange: [0, 2, 3, 4, 6, 36],
+    surfaceExchange: [0, 1, 2, 3, 4, 6, 36],
     shiftSurfaceResiduals: [29, 36, 37],
+    fillWeatherFaces: [4, 39],
+    openWeatherOutflow: [1, 3, 4, 39],
     divergence: [1, 3, 4, 11],
     jacobi: [3, 4, 9, 10, 11],
     project: [1, 3, 4, 5, 9]
 } as const;
 
 type KernelName = keyof typeof kernelBindings;
+
+// Any kernel that reads the atmosphere can reach fieldFaceVelocity, which reads the weather faces.
+function bindingsOf(name: KernelName): readonly number[] {
+    const bindings: readonly number[] = kernelBindings[name];
+    return bindings.includes(4) && !bindings.includes(39) ? [...bindings, 38] : bindings;
+}
 
 interface Kernel {
     pipeline: GPUComputePipeline;
@@ -82,6 +93,7 @@ export class FluidSolver {
     readonly dust: DustFluid;
     readonly warmRain: WarmRain;
     readonly storm = new StormExperiment();
+    readonly hurricane = constants.hurricane && !constants.spatialWeather ? new HurricaneExperiment() : undefined;
 
     private readonly pressure = new PingPong('pressure', 'r32float');
     private readonly divergence = createVolume('divergence', 'r32float');
@@ -93,10 +105,16 @@ export class FluidSolver {
     private readonly atmosphericForceView = this.atmosphericForce.createView();
     private readonly surfaceResiduals = [0, 1].map(index => device.createBuffer({
         label: `surface flux remainder ${index}`,
-        size: constants.spatialWeather ? constants.gridX * constants.gridZ * 16 : 16,
+        size: constants.spatialWeather || constants.hurricane ? constants.gridX * constants.gridZ * 16 : 16,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
     }));
     private surfaceResidualIndex = 0;
+    // x faces then z faces, two sides each; see weatherFaceIndex in common.wgsl.
+    private readonly weatherFaces = device.createBuffer({
+        label: 'weather boundary faces',
+        size: constants.spatialWeather ? 2 * constants.gridY * (constants.gridX + constants.gridZ) * 4 : 16,
+        usage: GPUBufferUsage.STORAGE
+    });
 
     private readonly parameters = device.createBuffer({
         label: 'solver parameters',
@@ -122,10 +140,14 @@ export class FluidSolver {
         ? new DivergenceCheck(this.divergenceReadback)
         : undefined;
 
-    constructor(readonly fields: Fields, readonly weather: WeatherData) {
+    private constructor(readonly fields: Fields, readonly weather: WeatherData) {
         this.dust = new DustFluid(fields, weather, this.openBits, this.parameters);
         this.warmRain = new WarmRain(fields, weather, this.openBitsView);
         this.microphysics = this.warmRain;
+    }
+
+    static async create(fields: Fields, weather: WeatherData, onCompile?: (name: string) => void) {
+        const solver = new FluidSolver(fields, weather);
         const source = [
             commonSource,
             boundarySource,
@@ -141,31 +163,40 @@ export class FluidSolver {
         });
 
         for (const name of Object.keys(kernelBindings) as KernelName[]) {
-            const entries = kernelBindings[name].map(binding => this.layoutEntry(binding));
+            if (solver.storm.firstOrderOnly && (name === 'correctVelocityAdvection' || name === 'correctThermoAdvection')) continue;
+            const entries = bindingsOf(name).map(binding => solver.layoutEntry(binding));
             const groupLayout = device.createBindGroupLayout({ entries });
             const layout = device.createPipelineLayout({
                 bindGroupLayouts: [groupLayout]
             });
 
-            const pipeline = device.createComputePipeline({
+            const descriptor = {
                 label: name,
                 layout,
                 compute: {
                     module,
                     entryPoint: name
                 }
-            });
-
-            this.kernels[name] = {
+            };
+            let pipeline: GPUComputePipeline;
+            if (constants.spatialWeather) {
+                onCompile?.(name);
+                pipeline = await device.createComputePipelineAsync(descriptor);
+            } else {
+                pipeline = device.createComputePipeline(descriptor);
+            }
+            solver.kernels[name] = {
                 pipeline,
                 groups: new Map()
             };
         }
+        return solver;
     }
 
     buildGui(gui: GUI) {
         const folder = gui.addFolder('Fluid solver');
-        folder.add(this, 'dt', 0.05, this.storm.enabled ? 2 : 1, 0.05).name('Time step (s)');
+        const maxStep = constants.hurricane ? 20 : this.storm.enabled ? 2 : 1;
+        folder.add(this, 'dt', 0.05, maxStep, 0.05).name('Time step (s)');
         folder.add(this, 'paused').name('Pause simulation').listen();
         const jacobi = folder.add(this, 'jacobiIterations', 1, 200, 1).name('Jacobi iterations').hide();
         const multigrid = folder.add(this, 'multigridCycles', 1, 8, 1).name('Multigrid cycles');
@@ -212,17 +243,19 @@ export class FluidSolver {
         }
         if (this.weather.spatial) {
             const horizon = (this.weather.spatial.manifest.frames - 1) * this.weather.spatial.manifest.intervalSeconds;
-            if (this.storm.elapsed >= horizon && !this.resetRequested) {
+            if (!constants.initialWeatherOnly && this.storm.elapsed >= horizon && !this.resetRequested) {
                 this.paused = true;
                 this.storm.phase = 'End of available weather';
                 return false;
             }
-            this.weather.writeSpatialTime(this.resetRequested ? 0 : this.storm.elapsed);
+            if (!constants.initialWeatherOnly) this.weather.writeSpatialTime(this.resetRequested ? 0 : this.storm.elapsed);
             this.confinement = 0;
             if (this.resetRequested && this.weather.spatial.manifest.version >= 3) {
                 this.weather.moveSpatialWindow(0, 0);
             }
         }
+        // queue.writeBuffer calls land before this command buffer runs, so every pass in it sees one weather time.
+        this.fillWeatherFaces(encoder);
         if (this.resetRequested) {
             this.surfaceResiduals.forEach(buffer => encoder.clearBuffer(buffer));
             this.surfaceResidualIndex = 0;
@@ -238,10 +271,12 @@ export class FluidSolver {
             this.dispatch(encoder, 'clearPressure');
             this.resetRequested = false;
         }
+        this.openWeatherOutflow(encoder);
         if (this.paused) {
             return false;
         }
-        const highOrder = this.storm.enabled && this.storm.highOrder && !this.thermalRequested;
+        const highOrder = (this.hurricane || this.storm.enabled)
+            && !this.storm.firstOrderOnly && this.storm.highOrder && !this.thermalRequested;
         device.queue.writeBuffer(this.parameters, 0, new Float32Array([
             this.dt,
             this.buoyancy,
@@ -289,7 +324,7 @@ export class FluidSolver {
         }
 
         this.prepareBoundaries(encoder);
-        if (this.weather.spatial && this.weather.spatial.manifest.version >= 2) {
+        if (this.hurricane || (this.weather.spatial && this.weather.spatial.manifest.version >= 2)) {
             this.exchangeSurface(encoder);
         }
         this.dust.predict(encoder);
@@ -322,23 +357,26 @@ export class FluidSolver {
                 { texture: this.fields.turbulence.textures[1 - this.fields.turbulence.index] }, size
             );
         }
-        this.dispatch(encoder, 'advect');
+        this.dispatch(encoder, 'advectVelocity');
+        this.dispatch(encoder, 'advectThermo');
         this.fields.velocity.swap();
         this.fields.thermo.swap();
 
         if (highOrder) {
-            this.dispatch(encoder, 'correctAdvection');
+            this.dispatch(encoder, 'correctVelocityAdvection');
+            this.dispatch(encoder, 'correctThermoAdvection');
             this.fields.velocity.swap();
             this.fields.thermo.swap();
         }
 
         this.projectPressure(encoder);
         this.dust.finish(encoder, this.jacobiIterations, this.pressureMethod, this.multigridCycles);
-        this.warmRain.rainDrain = this.storm.enabled;
+        this.warmRain.rainDrain = this.storm.enabled || !!this.hurricane;
         this.microphysics?.step(encoder, this.dt);
         this.dispatch(encoder, 'mixThermo');
         this.fields.thermo.swap();
         this.steps++;
+        if (this.hurricane) this.hurricane.elapsed += this.dt;
 
         if (this.steps % 120 === 1) {
             this.checkDivergence(encoder);
@@ -348,7 +386,7 @@ export class FluidSolver {
     }
 
     addThermal() {
-        if (constants.spatialWeather) {
+        if (constants.spatialWeather || this.hurricane) {
             return;
         }
         this.thermalRequested = true;
@@ -360,6 +398,7 @@ export class FluidSolver {
         this.resetRequested = true;
         this.thermalRequested = false;
         this.steps = 0;
+        this.hurricane?.reset();
         this.storm.elapsed = 0;
         this.storm.resetTracking();
         if (this.weather.scenario !== 'elreno' && this.weather.scenario !== 'hrrr') {
@@ -374,9 +413,10 @@ export class FluidSolver {
         this.storm.liftSpeed = 0;
         this.storm.liftDuration = 0;
         this.storm.balanceReference = false;
-        this.storm.followStorm = this.weather.spatial!.manifest.version >= 3 && this.weather.spatialFlat
+        this.storm.followStorm = !constants.initialWeatherOnly && !constants.hurricane
+            && this.weather.spatial!.manifest.version >= 3 && this.weather.spatialFlat
             && new URLSearchParams(location.search).get('follow') === '1';
-        this.dt = 1;
+        this.dt = constants.hurricane ? Math.min(20, 0.075 * constants.domainY / constants.gridY) : 1;
         this.multigridCycles = 4;
         this.confinement = 0;
         this.dust.enabled = false;
@@ -398,6 +438,7 @@ export class FluidSolver {
     }
 
     startShearExperiment() {
+        if (this.hurricane) return;
         this.storm.enabled = false;
         const values = new Float32Array(constants.atmosphereSlices * 8);
         for (let slice = 0; slice < constants.atmosphereSlices; slice++) {
@@ -419,6 +460,15 @@ export class FluidSolver {
         this.weather.setAtmosphere(values, 'Synthetic shear experiment');
         this.reset();
         this.thermalRequested = true;
+    }
+
+    startHurricaneExperiment() {
+        this.weather.setAtmosphere(tropicalAtmosphere(), 'Idealized tropical atmosphere');
+        this.dt = Math.min(20, 0.075 * constants.domainY / constants.gridY);
+        this.multigridCycles = 3;
+        this.dust.enabled = false;
+        this.confinement = 0;
+        this.reset();
     }
 
     checkDivergence(encoder: GPUCommandEncoder): Promise<DivergenceReport> | undefined {
@@ -443,6 +493,8 @@ export class FluidSolver {
     }
 
     project(encoder: GPUCommandEncoder) {
+        this.fillWeatherFaces(encoder);
+        this.openWeatherOutflow(encoder);
         this.prepareBoundaries(encoder);
         this.projectPressure(encoder);
     }
@@ -489,6 +541,19 @@ export class FluidSolver {
         this.fields.velocity.swap();
     }
 
+    private fillWeatherFaces(encoder: GPUCommandEncoder) {
+        if (constants.spatialWeather) {
+            this.dispatch(encoder, 'fillWeatherFaces');
+        }
+    }
+
+    // Needs the newest velocity, so it runs after a reset has refilled the fields.
+    private openWeatherOutflow(encoder: GPUCommandEncoder) {
+        if (constants.openOutflow) {
+            this.dispatch(encoder, 'openWeatherOutflow');
+        }
+    }
+
     private exchangeSurface(encoder: GPUCommandEncoder) {
         this.dispatch(encoder, 'surfaceExchange');
         this.fields.thermo.swap();
@@ -502,9 +567,9 @@ export class FluidSolver {
 
         if (binding === 0 || binding === 29) {
             entry.buffer = { type: 'uniform' };
-        } else if (binding === 4) {
+        } else if (binding === 4 || binding === 38) {
             entry.buffer = { type: 'read-only-storage' };
-        } else if (binding === 36 || binding === 37) {
+        } else if (binding === 36 || binding === 37 || binding === 39) {
             entry.buffer = { type: 'storage' };
         } else if ([5, 6, 8, 11, 13, 15, 17, 19, 30].includes(binding)) {
             let format: GPUTextureFormat = 'rgba16float';
@@ -538,7 +603,7 @@ export class FluidSolver {
         const kernel = this.kernels[name];
         const velocityIndex = this.fields.velocity.index;
         const thermoIndex = this.fields.thermo.index;
-        const surfaceKey = kernelBindings[name].some(binding => binding >= 36) ? `/${this.surfaceResidualIndex}` : '';
+        const surfaceKey = bindingsOf(name).some(binding => binding === 36 || binding === 37) ? `/${this.surfaceResidualIndex}` : '';
         const key = `${velocityIndex}/${thermoIndex}/${this.pressure.index}/${this.fields.turbulence.index}/${this.fields.vorticity.index}${surfaceKey}`;
         const cached = kernel.groups.get(key);
 
@@ -554,7 +619,7 @@ export class FluidSolver {
             4: { buffer: this.weather.atmosphereBuffer },
             5: this.fields.velocity.write,
             6: this.fields.thermo.write,
-            7: name === 'correctAdvection' ? this.fields.turbulence.write : this.fields.vorticity.read,
+            7: name === 'correctThermoAdvection' ? this.fields.turbulence.write : this.fields.vorticity.read,
             8: this.fields.vorticity.write,
             9: this.pressure.read,
             10: this.divergenceView,
@@ -573,10 +638,12 @@ export class FluidSolver {
             32: this.fields.vorticity.write,
             33: this.fields.vorticity.read,
             36: { buffer: this.surfaceResiduals[this.surfaceResidualIndex] },
-            37: { buffer: this.surfaceResiduals[1 - this.surfaceResidualIndex] }
+            37: { buffer: this.surfaceResiduals[1 - this.surfaceResidualIndex] },
+            38: { buffer: this.weatherFaces },
+            39: { buffer: this.weatherFaces }
         };
 
-        const entries = kernelBindings[name].map(binding => ({
+        const entries = bindingsOf(name).map(binding => ({
             binding,
             resource: resources[binding]
         }));
@@ -605,6 +672,14 @@ export class FluidSolver {
     }
 
     private dispatchGrid(pass: GPUComputePassEncoder, name?: KernelName) {
+        if (name === 'openWeatherOutflow') {
+            pass.dispatchWorkgroups(1);
+            return;
+        }
+        if (name === 'fillWeatherFaces') {
+            pass.dispatchWorkgroups(Math.ceil(Math.max(constants.gridX, constants.gridZ) / 8), Math.ceil(constants.gridY / 8), 4);
+            return;
+        }
         const width = name === 'atmosphericForces' ? 4 : 8;
         pass.dispatchWorkgroups(
             Math.ceil(constants.gridX / width),
@@ -614,12 +689,14 @@ export class FluidSolver {
     }
 
     destroy() {
+        this.hurricane?.destroy();
         this.storm.destroy();
         this.warmRain.destroy();
         this.multigrid?.destroy();
         this.dust.destroy();
         this.parameters.destroy();
         this.surfaceResiduals.forEach(buffer => buffer.destroy());
+        this.weatherFaces.destroy();
         this.pressure.textures.forEach(texture => texture.destroy());
         this.divergence.destroy();
         this.openBits.destroy();

@@ -1,5 +1,6 @@
 export interface SpatialWeatherManifest {
     version: number;
+    model?: 'GFS';
     state: string;
     bytes: number;
     sha256: string;
@@ -46,20 +47,25 @@ export class SpatialWeather {
         const expected = this.headerFloats + this.width * this.depth * this.levels * manifest.frames * 16 + surfaceValues;
         if (![1, 2, 3].includes(manifest.version) || values.length !== expected
             || manifest.bytes !== values.byteLength || values[3] !== manifest.frames
-            || manifest.frames < 2 || manifest.frames > 4
+            || manifest.frames < 1 || manifest.frames > 5
             || manifest.shape.join() !== [this.width, this.levels, this.depth].join()) {
             throw new Error('Spatial weather dimensions do not match the manifest.');
         }
     }
 
     static async load(manifestUrl: string): Promise<SpatialWeather> {
-        const url = new URL(manifestUrl, location.href);
+        // The URL comes from the link, so only web addresses
+        const web = (address: URL) => {
+            if (!['http:', 'https:'].includes(address.protocol)) throw new Error('Weather data must be an HTTP or HTTPS URL.');
+            return address;
+        };
+        const url = web(new URL(manifestUrl, location.href));
         const response = await fetch(url);
         if (!response.ok) {
             throw new Error(`Spatial weather manifest returned HTTP ${response.status}.`);
         }
         const manifest = await response.json() as SpatialWeatherManifest;
-        const stateResponse = await fetch(new URL(manifest.state, url));
+        const stateResponse = await fetch(web(new URL(manifest.state, url)));
         if (!stateResponse.ok) {
             throw new Error(`Spatial weather state returned HTTP ${stateResponse.status}.`);
         }
@@ -70,6 +76,21 @@ export class SpatialWeather {
             throw new Error('Spatial weather checksum does not match its source manifest.');
         }
         return new SpatialWeather(manifest, new Float32Array(buffer));
+    }
+
+    initialSnapshot(): SpatialWeather {
+        if (this.manifest.frames === 1) return this;
+        const volumeSize = this.width * this.depth * this.levels * 16;
+        const surfaceSize = this.manifest.version >= 2 ? this.width * this.depth * 8 : 0;
+        const surfaceStart = this.headerFloats + volumeSize * this.manifest.frames;
+        const values = new Float32Array(this.headerFloats + volumeSize + surfaceSize);
+        values.set(this.values.subarray(0, this.headerFloats + volumeSize));
+        values.set(this.values.subarray(surfaceStart, surfaceStart + surfaceSize), this.headerFloats + volumeSize);
+        values[3] = 1;
+        return new SpatialWeather({
+            ...this.manifest, bytes: values.byteLength, frames: 1,
+            forecastHours: this.manifest.forecastHours.slice(0, 1), sources: this.manifest.sources.slice(0, 1),
+        }, values);
     }
 
     gridCoordinate(east: number, south: number): [number, number] {
@@ -201,7 +222,8 @@ export class SpatialWeather {
                 * this.sample(face.east, face.height, face.south, frame)[face.axis], 0);
             const correction = flux / area;
             corrections.push(correction);
-            this.values[20 + frame] = correction;
+            // Header floats 20-23 hold frames 0-3; a fifth frame uses the spare float 28 (common.wgsl, spatialCorrection).
+            this.values[frame < 4 ? 20 + frame : 28] = correction;
         }
         return corrections;
     }

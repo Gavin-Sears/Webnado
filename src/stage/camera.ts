@@ -33,7 +33,7 @@ class CameraUniforms {
 }
 
 const MAX_MOVE_STEP_MS = 100;   // a frame gap can last minutes after a hidden tab
-const MAX_MOUSE_STEP_PX = 200;  // browsers can report huge jumps when the lock starts
+const MAX_MOUSE_STEP_PX = 200;
 const WORLD_LIMIT_XZ = 30000;   // meters from the center, where the ground ends
 const MIN_HEIGHT = 15;          // meters, just above the near plane
 const MAX_HEIGHT = 30000;
@@ -62,6 +62,8 @@ export class Camera {
     private keys = new Set<string>();   // physical keys, so Shift and keyboard layout don't matter
     private sprint = false;
     private looking = false;
+    private lookPointer = -1;
+    private lastPointer: [number, number] = [0, 0];
 
     moved = true;   // view changed this frame
 
@@ -84,7 +86,14 @@ export class Camera {
         // WebGPU's [0, 1] depth range
         this.threeCamera.coordinateSystem = THREE.WebGPUCoordinateSystem;
         this.threeCamera.updateProjectionMatrix();
-        this.threeCamera.position.set(0, 1800, 12000).multiplyScalar(constants.domainX / 12800);
+        if (constants.hurricane) {
+            this.threeCamera.far = 2 * constants.domainX;
+            this.threeCamera.position.set(0, 0.59 * constants.domainX, 0.13 * constants.domainX);
+            this.pitch = -78;
+            this.threeCamera.updateProjectionMatrix();
+        } else {
+            this.threeCamera.position.set(0, 1800, 12000).multiplyScalar(constants.domainX / 12800);
+        }
         this.moveSpeed *= constants.domainX / 12800;
 
         // capture, so a GUI element can't hide a keyup
@@ -112,14 +121,9 @@ export class Camera {
 
         canvas.addEventListener('pointerdown', (event) => this.onPointerDown(event));
         canvas.addEventListener('pointermove', (event) => this.onPointerMove(event));
-        canvas.addEventListener('pointerup', () => this.endLook());
-        canvas.addEventListener('pointercancel', () => this.endLook());
-        document.addEventListener('pointerlockchange', () => {
-            // released before the lock was granted
-            if (document.pointerLockElement === canvas && !this.looking) {
-                document.exitPointerLock();
-            }
-        });
+        canvas.addEventListener('pointerup', (event) => this.endLook(event));
+        canvas.addEventListener('pointercancel', (event) => this.endLook(event));
+        canvas.style.cursor = 'grab';
     }
 
     private onKeyDown(event: KeyboardEvent) {
@@ -158,42 +162,36 @@ export class Camera {
     }
 
     private onPointerDown(event: PointerEvent) {
-        if (event.button !== 0) {
+        if (event.button !== 0 || (this.looking && event.pointerId !== this.lookPointer)) {
             return;
         }
 
         this.looking = true;
+        this.lookPointer = event.pointerId;
+        this.lastPointer = [event.clientX, event.clientY];
         window.focus();
         if (document.activeElement instanceof HTMLElement) {
             document.activeElement.blur(); // takes the keys back from a text box
         }
         try {
-            canvas.setPointerCapture(event.pointerId); // reports a release outside the window
+            canvas.setPointerCapture(event.pointerId);
         } catch {
             // the pointer is gone, so the next move ends the look
         }
-        this.lockPointer();
+        canvas.style.cursor = 'grabbing';
     }
 
-    // The lock only stops the screen edge from limiting the turn. Browsers refuse it in ordinary cases, like a click
-    // that focuses the window, and looking works without it.
-    private async lockPointer() {
-        try {
-            await canvas.requestPointerLock();
-        } catch {
-            // keep looking without the lock
+    private endLook(event?: PointerEvent) {
+        if (event && event.pointerId !== this.lookPointer) {
+            return;
         }
-    }
-
-    private endLook() {
         this.looking = false;
-        if (document.pointerLockElement === canvas) {
-            document.exitPointerLock();
-        }
+        canvas.style.cursor = 'grab';
     }
 
+    // movementX is 0 for touches in some browsers
     private onPointerMove(event: PointerEvent) {
-        if (!this.looking) {
+        if (!this.looking || event.pointerId !== this.lookPointer) {
             return;
         }
         if ((event.buttons & 1) === 0) {
@@ -202,8 +200,11 @@ export class Camera {
         }
 
         const { clamp } = THREE.MathUtils;
-        this.yaw = (this.yaw + clamp(event.movementX, -MAX_MOUSE_STEP_PX, MAX_MOUSE_STEP_PX) * this.sensitivity) % 360;
-        this.pitch = clamp(this.pitch - clamp(event.movementY, -MAX_MOUSE_STEP_PX, MAX_MOUSE_STEP_PX) * this.sensitivity, -89, 89);
+        const dx = event.clientX - this.lastPointer[0];
+        const dy = event.clientY - this.lastPointer[1];
+        this.lastPointer = [event.clientX, event.clientY];
+        this.yaw = (this.yaw + clamp(dx, -MAX_MOUSE_STEP_PX, MAX_MOUSE_STEP_PX) * this.sensitivity) % 360;
+        this.pitch = clamp(this.pitch - clamp(dy, -MAX_MOUSE_STEP_PX, MAX_MOUSE_STEP_PX) * this.sensitivity, -89, 89);
     }
 
     private processInput(deltaTime: number) {
@@ -231,9 +232,11 @@ export class Camera {
             position.addScaledVector(this.moveDir.normalize(), this.moveSpeed * speedMultiplier * Math.min(deltaTime, MAX_MOVE_STEP_MS));
         }
 
-        position.x = THREE.MathUtils.clamp(position.x, -WORLD_LIMIT_XZ, WORLD_LIMIT_XZ);
-        position.y = THREE.MathUtils.clamp(position.y, MIN_HEIGHT, MAX_HEIGHT);
-        position.z = THREE.MathUtils.clamp(position.z, -WORLD_LIMIT_XZ, WORLD_LIMIT_XZ);
+        const horizontalLimit = constants.hurricane ? 0.65 * constants.domainX : WORLD_LIMIT_XZ;
+        const heightLimit = constants.hurricane ? constants.domainX : MAX_HEIGHT;
+        position.x = THREE.MathUtils.clamp(position.x, -horizontalLimit, horizontalLimit);
+        position.y = THREE.MathUtils.clamp(position.y, MIN_HEIGHT, heightLimit);
+        position.z = THREE.MathUtils.clamp(position.z, -horizontalLimit, horizontalLimit);
     }
 
     onFrame(deltaTime: number) {

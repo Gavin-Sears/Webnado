@@ -64,11 +64,11 @@ class WeatherChecks(unittest.TestCase):
                     self.assertEqual(job['status'],'ready')
                     with urlopen(base+'/'+job['manifest']) as response:self.assertIn(b'state.bin',response.read())
                     with self.assertRaises(HTTPError):urlopen(base+'/data/../../requirements.txt')
-                    def prepared_fixture(settings, output, progress):
+                    def prepared_fixture(settings, output, progress, *, frames=3, **cache_options):
                         progress('Preparing test fixture')
-                        case=Path(output)/identifier(settings)
+                        case=Path(output)/identifier(settings, frames=frames)
                         case.mkdir(exist_ok=True)
-                        (case/'manifest.json').write_text('{"state":"state.bin"}')
+                        (case/'manifest.json').write_text(json.dumps({'state': 'state.bin', 'frames': frames}))
                         (case/'state.bin').write_bytes(b'worker fixture')
                         return case
                     def submit_and_wait(settings):
@@ -82,6 +82,11 @@ class WeatherChecks(unittest.TestCase):
                     with patch.object(service,'prepare',prepared_fixture):
                         job=submit_and_wait(self.settings()|dict(hour=17))
                         self.assertEqual(job['status'],'ready')
+                        snapshot = submit_and_wait(self.settings() | {'initial': True})
+                        self.assertEqual(snapshot['status'], 'ready')
+                        self.assertNotEqual(snapshot['id'], key)
+                        with urlopen(base + '/' + snapshot['manifest']) as response:
+                            self.assertEqual(json.load(response)['frames'], 1)
                     retry_settings=self.settings()|dict(hour=16)
                     with patch.object(service,'prepare',side_effect=ValueError('fixture archive unavailable')):
                         job=submit_and_wait(retry_settings)

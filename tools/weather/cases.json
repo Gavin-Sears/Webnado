@@ -4,6 +4,7 @@
     "date": "2024-05-21",
     "hour": 18,
     "forecast": 2,
+    "initialForecast": 1,
     "latitude": 40.93,
     "longitude": -95.01,
     "groundMsl": 330

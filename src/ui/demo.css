@@ -1,0 +1,384 @@
+.demo-panel {
+    --panel: #0c1014e6;
+    --widget: #161c22;
+    --hover: #202a33;
+    --text: #e6ecef;
+    --muted: #8b9ba6;
+    --accent: #a7dce9;
+    --line: #28323b;
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    width: 300px;
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+    color: var(--text);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    box-shadow: 0 12px 40px #0006;
+    font: 13px 'Bahnschrift', 'DIN Alternate', 'Segoe UI', sans-serif;
+    backdrop-filter: blur(6px);
+    z-index: 10;
+}
+
+.demo-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.demo-header h1 {
+    margin: 0;
+    font-size: 13px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+}
+
+.demo-panel.collapsed .demo-body {
+    display: none;
+}
+
+.demo-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 12px;
+}
+
+.demo-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.demo-section h2 {
+    margin: 0;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: normal;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.demo-panel input,
+.demo-panel select,
+.demo-panel button {
+    min-height: 32px;
+    box-sizing: border-box;
+    color: var(--text);
+    background: var(--widget);
+    border: 1px solid var(--line);
+    border-radius: 0;
+    font: inherit;
+}
+
+.demo-panel input[type='search'],
+.demo-panel input[type='datetime-local'],
+.demo-panel select {
+    width: 100%;
+    padding: 0 8px;
+    color-scheme: dark;
+}
+
+.demo-panel button {
+    padding: 0 12px;
+    cursor: pointer;
+}
+
+.demo-panel button:hover,
+.demo-panel select:hover {
+    background: var(--hover);
+}
+
+.demo-panel :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.demo-panel .demo-primary {
+    color: #0c1014;
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+.demo-panel .demo-primary:hover {
+    background: #c6eaf2;
+}
+
+.demo-search {
+    display: flex;
+    gap: 6px;
+    margin: 0;
+}
+
+.demo-results {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--line);
+}
+
+.demo-results button {
+    width: 100%;
+    text-align: left;
+    border: 0;
+}
+
+.demo-when {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.demo-date {
+    display: flex;
+    gap: 6px;
+}
+
+.demo-panel .demo-date input {
+    flex: 1;
+    min-width: 0;
+}
+
+.demo-panel .demo-date input::-webkit-datetime-edit-minute-field {
+    color: var(--muted);
+}
+
+.demo-run {
+    flex-direction: row;
+}
+
+.demo-run button {
+    flex: 1;
+}
+
+.demo-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.demo-panel .demo-check input {
+    min-height: 0;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--accent);
+}
+
+.demo-muted,
+.demo-status {
+    padding: 6px 8px;
+    color: var(--muted);
+}
+
+.demo-status {
+    margin: 0;
+    padding: 0;
+    min-height: 1.4em;
+    font-size: 12px;
+}
+
+.demo-help {
+    margin: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.demo-lab {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.demo-weather-notice {
+    white-space: normal;
+}
+
+.demo-collapse {
+    min-height: 24px !important;
+    width: 28px;
+    padding: 0 !important;
+}
+
+@media (max-width: 480px) {
+    .demo-panel {
+        top: auto;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        width: auto;
+        max-height: 60dvh;
+        border-width: 1px 0 0;
+    }
+}
+
+/* Preparing weather for a new area; continues into #loading after the reload */
+.weather-loading {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: #0b1424;
+    color: #dfe7f2;
+    font: 15px system-ui, sans-serif;
+    opacity: 0;
+    transition: opacity 0.35s;
+}
+
+.weather-loading.visible {
+    opacity: 1;
+}
+
+.weather-loading-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(460px, 100%);
+}
+
+.weather-loading-brand {
+    font-size: 28px;
+    letter-spacing: 0.04em;
+    text-align: center;
+}
+
+.weather-loading h2 {
+    margin: 8px 0 0;
+    font-size: 20px;
+    font-weight: 600;
+}
+
+.weather-loading p {
+    margin: 0;
+}
+
+.weather-loading-when,
+.weather-loading-detail,
+.weather-loading-elapsed {
+    color: #8fa0b8;
+    font-variant-numeric: tabular-nums;
+}
+
+.weather-loading-steps {
+    display: flex;
+    gap: 6px;
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+}
+
+.weather-loading-steps li {
+    flex: 1;
+    padding-top: 6px;
+    border-top: 3px solid #223049;
+    color: #5f7090;
+}
+
+.weather-loading-steps li.done {
+    border-color: #4f7f93;
+    color: #8fa0b8;
+}
+
+.weather-loading-steps li.active {
+    border-color: #a7dce9;
+    color: #dfe7f2;
+}
+
+.weather-loading-steps li.failed {
+    border-color: #e08a7a;
+    color: #f0b2a6;
+}
+
+.weather-loading-bar {
+    height: 6px;
+    overflow: hidden;
+    background: #18233a;
+}
+
+.weather-loading-fill {
+    width: 0;
+    height: 100%;
+    background: #a7dce9;
+    transition: width 0.6s ease-out;
+}
+
+.weather-loading.failed .weather-loading-fill {
+    background: #e08a7a;
+}
+
+.weather-loading-status {
+    min-height: 1.4em;
+}
+
+.weather-loading-detail {
+    min-height: 1.3em;
+    font-size: 13px;
+}
+
+.weather-loading-hint {
+    color: #6d7f99;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.weather-loading-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 6px;
+    font-size: 13px;
+}
+
+.weather-loading-actions button {
+    min-height: 32px;
+    padding: 0 16px;
+    color: #dfe7f2;
+    background: #18233a;
+    border: 1px solid #2c3b58;
+    font: inherit;
+    cursor: pointer;
+}
+
+.weather-loading-actions button:hover:not(:disabled) {
+    background: #223049;
+}
+
+.weather-loading-actions button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .weather-loading,
+    .weather-loading-fill {
+        transition: none;
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

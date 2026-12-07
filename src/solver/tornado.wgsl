@@ -29,6 +29,112 @@ fn shiftStormWindow(@builtin(global_invocation_id) id: vec3u) {
     textureStore(turbulenceOut, cell, energyValue);
 }
 
+@group(0) @binding(39) var<storage, read_write> weatherFacesOut: array<f32>;
+
+// id.x runs along the side, id.y is the level, id.z picks x = 0, x = gridX, z = 0 or z = gridZ.
+@compute @workgroup_size(8, 8, 1)
+fn fillWeatherFaces(@builtin(global_invocation_id) id: vec3u) {
+    let axis = select(0, 2, id.z >= 2u);
+    let along = 2 - axis;
+    if (!spatialWeather || id.z >= 4u || id.y >= u32(gridDims.y) || id.x >= u32(gridDims[along])) {
+        return;
+    }
+    var cell = vec3i(0, i32(id.y), 0);
+    cell[along] = i32(id.x);
+    cell[axis] = select(0, gridDims[axis], id.z % 2u == 1u);
+    // The same evaluation fieldFaceVelocity used to make for every boundary face it read.
+    var offset = vec3f(0.5);
+    offset[axis] = 0.0;
+    weatherFacesOut[weatherFaceIndex(cell, axis)] = spatialState(vec3f(cell) + offset).wind[axis];
+}
+
+// Open outflow. HRRR's wind stays on every face where air enters. Where it leaves, the face takes the wind of the
+// nearest interior face (zero gradient), so flow that has evolved inside the box is not forced to slow down or speed
+// up at the edge, which would push air up or down along that side. One workgroup rescales the leaving flux so the
+// box keeps the mass balance the pressure solve needs. Falls back to HRRR's faces when the interior flow is unusable.
+const outflowThreads = 256u;
+var<workgroup> outflowSums: array<vec2f, 256>;
+
+struct OutflowFace {
+    cell: vec3i,
+    axis: i32,
+    index: u32,
+    outward: f32,   // +1 where the face normal points out of the box
+    weight: f32,    // density times face area
+}
+
+fn outflowFace(index: u32) -> OutflowFace {
+    let dims = vec3u(gridDims);
+    var face: OutflowFace;
+    face.index = index;
+    var side: u32;
+    var along: u32;
+    var level: u32;
+    if (index < 2u * dims.y * dims.z) {
+        face.axis = 0;
+        side = index / (dims.y * dims.z);
+        level = (index % (dims.y * dims.z)) / dims.z;
+        along = index % dims.z;
+        face.cell = vec3i(select(0, gridDims.x, side == 1u), i32(level), i32(along));
+    } else {
+        let rest = index - 2u * dims.y * dims.z;
+        face.axis = 2;
+        side = rest / (dims.y * dims.x);
+        level = (rest % (dims.y * dims.x)) / dims.x;
+        along = rest % dims.x;
+        face.cell = vec3i(i32(along), i32(level), select(0, gridDims.z, side == 1u));
+    }
+    face.outward = select(-1.0, 1.0, side == 1u);
+    let area = cellSize.y * select(cellSize.x, cellSize.z, face.axis == 0);
+    face.weight = select(0.0, airFaceDensity(face.cell, face.axis) * area, faceOpen(face.cell, face.axis));
+    return face;
+}
+
+// Outward speed through the face: HRRR's where air enters, the interior's where HRRR has it leaving.
+fn outflowSpeed(face: OutflowFace) -> vec2f {
+    let weather = face.outward * weatherFacesOut[face.index];
+    if (weather <= 0.0) {
+        return vec2f(weather, 0.0);
+    }
+    var inner = face.cell;
+    inner[face.axis] = select(1, gridDims[face.axis] - 1, face.outward > 0.0);
+    return vec2f(0.0, max(face.outward * textureLoad(velocityIn, inner, 0)[face.axis], 0.0));
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn openWeatherOutflow(@builtin(local_invocation_index) thread: u32) {
+    if (!spatialWeather) {
+        return;
+    }
+    let total = 2u * u32(gridDims.y) * u32(gridDims.x + gridDims.z);
+    var sums = vec2f(0);   // x: fixed inflow flux (negative), y: open outflow flux
+    for (var index = thread; index < total; index += outflowThreads) {
+        let face = outflowFace(index);
+        sums += face.weight * outflowSpeed(face);
+    }
+    outflowSums[thread] = sums;
+    workgroupBarrier();
+    for (var stride = outflowThreads / 2u; stride > 0u; stride /= 2u) {
+        if (thread < stride) {
+            outflowSums[thread] += outflowSums[thread + stride];
+        }
+        workgroupBarrier();
+    }
+    let flux = outflowSums[0];
+    let scale = -flux.x / max(flux.y, 1e-12);
+    // Every thread reaches the same decision; each then writes only the faces it read.
+    if (flux.y <= 0.0 || scale < 0.2 || scale > 5.0) {
+        return;
+    }
+    for (var index = thread; index < total; index += outflowThreads) {
+        let face = outflowFace(index);
+        let speed = outflowSpeed(face);
+        if (face.outward * weatherFacesOut[index] > 0.0) {
+            weatherFacesOut[index] = face.outward * scale * speed.y;
+        }
+    }
+}
+
 @compute @workgroup_size(8, 8, 4)
 fn shiftSurfaceResiduals(@builtin(global_invocation_id) id: vec3u) {
     if (id.y != 0u || id.x >= u32(gridDims.x) || id.z >= u32(gridDims.z)) {
@@ -262,6 +368,20 @@ fn atmosphericForces(@builtin(global_invocation_id) id: vec3u) {
                 force -= wind * rate / (1.0 + parameters.dt * rate);
             }
         }
+        if (${hurricane} != 0) {
+            let wind = centerVelocity(cell);
+            var coriolis = hurricaneCoriolis;
+            if (spatialWeather) {
+                let latitude = atmosphere[${atmosphereSlices}u + 1u].air.x;
+                coriolis = 0.0001458423 * sin(latitude);
+            }
+            force += coriolis * vec3f(-wind.z, 0, wind.x);
+            if (!spatialWeather && cell.y == 0) {
+                let horizontal = wind * vec3f(1, 0, 1);
+                let drag = 0.0015 * length(horizontal) / cellSize.y;
+                force -= horizontal * drag / (1.0 + parameters.dt * drag);
+            }
+        }
     }
     textureStore(forceOut, cell, vec4f(force, 0));
 }
@@ -332,6 +452,35 @@ fn mixThermo(@builtin(global_invocation_id) id: vec3u) {
     textureStore(thermoOut, cell, state);
 }
 
+const hurricaneRadius = 45000.0;
+const hurricaneWind = 17.0;
+const hurricaneWindHeight = 12000.0;
+const hurricaneCoriolis = 0.0000616; // 25 degrees north, with +Z pointing south.
+
+fn oceanSaturation(temperature: f32, pressure: f32) -> f32 {
+    let celsius = temperature - 273.15;
+    let vaporPressure = 611.2 * exp(17.67 * celsius / (celsius + 243.5));
+    return 0.622 * vaporPressure / (pressure - vaporPressure);
+}
+
+fn hurricaneSeed(cell: vec3i) -> vec4f {
+    let world = domainMin + (vec3f(cell) + vec3f(0.5)) * cellSize;
+    let radius = length(world.xz);
+    let r = radius / hurricaneRadius;
+    let decay = exp(1.0 - r - world.y / hurricaneWindHeight);
+    let air = background(f32(cell.y) + 0.5);
+    let moistRing = exp(-pow((r - 1.0) / 0.9, 2.0) - pow(world.y / 6500.0, 2.0));
+    let saturated = 1000.0 * oceanSaturation(air.air.y, air.air.x);
+    let vapor = moistRing * max(0.0, 0.96 * saturated - air.state.y);
+
+    // Approximate hydrostatic warm core for the seed's gradient wind.
+    let centrifugal = pow(hurricaneWind * decay, 2.0) * (0.5 * r + 0.25);
+    let coriolis = hurricaneCoriolis * hurricaneWind * hurricaneRadius * decay * (r + 1.0);
+    let buoyancy = (2.0 * centrifugal + coriolis) / hurricaneWindHeight;
+    let theta = air.state.x * (buoyancy / 9.80665 - 0.00061 * vapor);
+    return vec4f(theta, vapor, 0, 0);
+}
+
 @compute @workgroup_size(8, 8, 4)
 fn resetFields(@builtin(global_invocation_id) id: vec3u) {
     let cell = vec3i(id);
@@ -353,10 +502,33 @@ fn resetFields(@builtin(global_invocation_id) id: vec3u) {
             velocity[axis] = spatialFrame(vec3f(cell) + offset, 0u).wind[axis];
         }
     }
+    if (${hurricane} != 0 && !spatialWeather) {
+        let world = domainMin + (vec3f(cell) + vec3f(0.5)) * cellSize;
+        thermo = hurricaneSeed(cell);
+        for (var axis = 0; axis < 3; axis += 2) {
+            var offset = vec3f(0);
+            offset[axis] = 0.5 * cellSize[axis];
+            let face = world - offset;
+            let scaledRadius = length(face.xz) / hurricaneRadius;
+            let speed = hurricaneWind * exp(1.0 - scaledRadius - face.y / hurricaneWindHeight)
+                * (1.0 - smoothstep(120000.0, 170000.0, length(face.xz)));
+            let tangent = vec3f(face.z, 0, -face.x) / hurricaneRadius;
+            velocity[axis] = speed * tangent[axis];
+        }
+    }
     textureStore(velocityOut, cell, vec4f(velocity, 0));
     textureStore(thermoOut, cell, thermo);
     textureStore(vorticityOut, cell, vec4f(0));
     textureStore(turbulenceOut, cell, vec4f(initialEnergy, 0, 0, 0));
+}
+
+fn oceanFlux(cell: vec3i, state: vec4f, air: AtmosphereSample, exner: f32, oceanTemperature: f32) -> vec2f {
+    let oceanVapor = oceanSaturation(oceanTemperature, air.air.x);
+    let airTemperature = (air.state.x + state.x) * exner;
+    let airVapor = 0.001 * (air.state.y + state.y);
+    let wind = max(2.0, length(centerVelocity(cell).xz));
+    let exchange = air.air.z * 0.0012 * wind;
+    return exchange * vec2f(1004.0 * (oceanTemperature - airTemperature), oceanVapor - airVapor);
 }
 
 @compute @workgroup_size(8, 8, 4)
@@ -364,15 +536,29 @@ fn surfaceExchange(@builtin(global_invocation_id) id: vec3u) {
     let cell = vec3i(id);
     if (!inside(cell)) { return; }
     var state = textureLoad(thermoIn, cell, 0);
-    if (surfaceAir(cell)) {
+    if ((${hurricane} != 0 && cell.y == 0 && fluid(cell)) || (${hurricane} == 0 && surfaceAir(cell))) {
         let position = vec3f(cell) + vec3f(0.5);
-        let flux = spatialSurface(position);
         let air = background(position.y);
         let dryDensity = air.air.z / (1.0 + 0.001 * air.state.y);
         let exner = pow(air.air.x / 100000.0, 287.05 / 1004.0);
         // Positive source flux carries heat or moisture from the ground into the first air cell.
         let capacity = dryDensity * cellSize.y * vec2f(1004.0 * exner, 0.001);
-        let increment = parameters.dt * vec2f(flux.y, flux.z / 2.5e6);
+        var flux: vec2f;
+        if (${hurricane} != 0) {
+            var oceanTemperature = f32(${oceanTemperature});
+            if (spatialWeather) {
+                let surface = spatialSurface(position);
+                oceanTemperature = select(0.0, surface.w / max(surface.z, 0.5), surface.z > 0.5);
+            }
+            flux = vec2f(0);
+            if (oceanTemperature >= 270.0) {
+                flux = oceanFlux(cell, state, air, exner, oceanTemperature);
+            }
+        } else {
+            let weatherFlux = spatialSurface(position);
+            flux = vec2f(weatherFlux.y, weatherFlux.z / 2.5e6);
+        }
+        let increment = parameters.dt * flux;
         let index = id.x + u32(gridDims.x) * id.z;
         var pending = surfaceResidual[index].xy + increment;
         pending.y = max(pending.y, capacity.y * (-air.state.y - state.y));

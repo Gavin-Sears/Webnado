@@ -59,6 +59,27 @@ fn upsample(pixel: vec2i, fullSize: vec2i, lowSize: vec2i) -> vec4f {
     return nearest;
 }
 
+// Linear RGB
+const horizonColor = vec3f(0.30, 0.40, 0.55);
+const zenithColor = vec3f(0.05, 0.13, 0.36);
+// Fade distance past the domain edge, as a fraction of its width
+const clipFade = 0.02;
+
+fn skyAt(direction: vec3f) -> vec3f {
+    return mix(horizonColor, zenithColor, pow(clamp(direction.y, 0.0, 1.0), 0.6));
+}
+
+// Sky outside the simulated box
+fn clipToDomain(pixel: vec2i, fullSize: vec2i, color: vec3f) -> vec3f {
+    let uv = (vec2f(pixel) + 0.5) / vec2f(fullSize);
+    let clip = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, textureLoad(sceneDepth, pixel, 0), 1.0);
+    let world = camera.invViewProjMat * clip;
+    let point = world.xyz / world.w;
+    let outside = abs(point.xz) - 0.5 * domainSize.xz;
+    let fade = smoothstep(0.0, clipFade * domainSize.x, max(outside.x, outside.y));
+    return mix(color, skyAt(normalize(point - camera.cameraPos)), fade);
+}
+
 // Filmic curve (Narkowicz's ACES fit): rolls off bright values instead of clipping them
 fn ACESToneMap(c: vec3f) -> vec3f {
     return clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
@@ -81,6 +102,8 @@ fn main(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
         cloud = upsample(pixel, fullSize, lowSize);
     }
 
-    let scene = textureLoad(sceneColor, pixel, 0).rgb;
-    return vec4f(linearToSrgb(ACESToneMap(scene * cloud.a + cloud.rgb)), 1.0);
+    let scene = clipToDomain(pixel, fullSize, textureLoad(sceneColor, pixel, 0).rgb);
+    // Against banding
+    let dither = (fract(sin(dot(fragCoord.xy, vec2f(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+    return vec4f(linearToSrgb(ACESToneMap(scene * cloud.a + cloud.rgb)) + dither, 1.0);
 }
