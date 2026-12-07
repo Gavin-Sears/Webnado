@@ -96,8 +96,9 @@ def prepare(settings, output, progress=print_progress, *, frames=3, raw_cache=No
     target = output / identifier(settings, frames=frames)
     if (target / 'manifest.json').exists():
         return target
-    if shutil.disk_usage(output).free < 8 * 1024**3:
-        raise ValueError('Weather preparation needs at least 8 GiB free temporary storage.')
+    # One forecast hour downloads about 0.5 GB of full-CONUS fields; 2 GiB each leaves room for decoding.
+    if shutil.disk_usage(output).free < 2 * frames * 1024**3:
+        raise ValueError(f'Weather preparation needs at least {2 * frames} GiB free temporary storage.')
     # progress(message, detail): detail carries stage and fraction for the browser's progress bar.
     def report(message, detail=None):
         progress(message, detail)

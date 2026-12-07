@@ -96,6 +96,13 @@ def download_run(url, run, cache):
     return run
 
 
+def message(url, record, cache):
+    """One GRIB message as bytes, downloaded unless cached. prepare_ian.py fetches GFS fields this way."""
+    if not cached(cache, record):
+        download_run(url, [record], cache)
+    return message_path(cache, record).read_bytes()
+
+
 def report(**progress):
     print('PROGRESS ' + json.dumps(progress), flush=True)
 

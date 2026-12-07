@@ -8,7 +8,7 @@ GitHub Pages runs the browser application and serves files; it cannot run Python
 
 Visitors choose a case under **Historical storms** in demo mode. It loads the first 3D snapshot and lets the WebGPU solver evolve it. The place-and-time picker uses the separate worker described below. The research controls still offer the vertical sounding and multiple-frame weather options.
 
-The catalog contains roughly 140 MiB for two cases. Pages currently allows a 1 GiB published site and has bandwidth limits; keep the catalog small. Dataset preparation downloads considerably more than the final packed files, needs at least 8 GiB of temporary free space, and may take several minutes per case. Temporary raw downloads are removed when a preparation job ends. A missing archive or failed preparation fails the deployment instead of publishing a broken HRRR option.
+The catalog contains roughly 140 MiB for two cases. Pages currently allows a 1 GiB published site and has bandwidth limits; keep the catalog small. Dataset preparation downloads considerably more than the final packed files, needs about 2 GiB of temporary free space per forecast hour, and may take several minutes per case. Temporary raw downloads are removed when a preparation job ends. A missing archive or failed preparation fails the deployment instead of publishing a broken HRRR option.
 
 Local preparation:
 
@@ -46,7 +46,7 @@ The HTTP contract is `POST /jobs`, `GET /jobs/<id>`, and `GET /data/<id>/manifes
 
 For an external host, a Dockerfile is provided. Configure the real Pages origin, mount persistent `/data`, and run behind HTTPS plus an authenticated, rate-limited reverse proxy. CORS is not authentication. The worker trusts its direct client address; configure proxy-level limits for public use. The operator must remove unused cached case directories when the cache fills. This project worker is single-process; do not run several workers against the same cache. It is not a fully managed public weather service.
 
-For Railway, build from the repository root with `RAILWAY_DOCKERFILE_PATH=/tools/weather/Dockerfile`, mount a volume at `/data` with at least 8 GiB free for preparation, and point public networking at port `8080`. Override the start command to use `python weather/service.py --host 0.0.0.0 --data /data --origin https://YOUR-SITE-ORIGIN`. Set the repository Actions variable `VITE_WEATHER_API_URL` to the worker's HTTPS endpoint and rebuild the site. A build without this variable continues to serve prepared historical storms and shows custom 3D loading as unavailable.
+For Railway, build from the repository root with `RAILWAY_DOCKERFILE_PATH=/tools/weather/Dockerfile`, mount a volume at `/data`, and point public networking at port `8080` (set `PORT=8080`). Set `ORIGIN` to the site origin, comma-separating several (for example `https://YOUR-ACCOUNT.github.io,http://localhost:5173`), and `RAW_CACHE_GB` to what the volume can spare for downloaded HRRR hours; with a 5 GB volume use 2. A one-frame request needs 2 GiB free while it prepares. The image passes `--trust-proxy`, so job limits use Railway's `X-Real-IP` instead of the proxy's address. Set the repository Actions variable `VITE_WEATHER_API_URL` to the worker's HTTPS endpoint and rebuild the site. A build without this variable continues to serve prepared historical storms and shows custom 3D loading as unavailable.
 
 ## Checks and comparisons
 
