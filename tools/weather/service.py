@@ -3,16 +3,11 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import re
 from pathlib import Path
 import threading
-from time import monotonic
 from urllib.parse import urlparse
 
-from goes import MAX_OFFSET_HOURS, frame_path, goes_frame
 from prepare import identifier, prepare, validate
-
-GOES_FILE = re.compile(r'goes-h(\d\d)\.json')
 
 
 def serve(root, host, port, origin, raw_cache_gb=4.0):
@@ -26,9 +21,6 @@ def serve(root, host, port, origin, raw_cache_gb=4.0):
     jobs = {}
     limits = {}
     lock = threading.Lock()
-    # One download per satellite frame; a failure is remembered for ten minutes instead of retried per request.
-    goes_locks = {}
-    goes_failures = {}
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, data):
@@ -104,31 +96,9 @@ def serve(root, host, port, origin, raw_cache_gb=4.0):
             parts = path.strip('/').split('/')
             if len(parts) != 3 or parts[0] != 'data' or len(parts[1]) != 24 or any(c not in '0123456789abcdef' for c in parts[1]):
                 return self.reply(404, {'error':'Unknown endpoint'})
-            satellite = GOES_FILE.fullmatch(parts[2])
-            if parts[2] not in ['manifest.json','state.bin'] and not satellite:
+            if parts[2] not in ['manifest.json','state.bin']:
                 return self.reply(404, {'error':'Unknown file'})
-            target = root / parts[1] / parts[2]
-            if satellite and not target.is_file():
-                return self.satellite(root / parts[1], int(satellite.group(1)))
-            self.send_file(target)
-
-        def satellite(self, case, hour):
-            if hour > MAX_OFFSET_HOURS or not (case / 'manifest.json').is_file():
-                return self.reply(404, {'error':'No satellite frame for this case and hour'})
-            key = (case.name, hour)
-            with lock:
-                failure = goes_failures.get(key)
-                if failure and monotonic() - failure[0] < 600:
-                    return self.reply(502, {'error':failure[1]})
-                frame_lock = goes_locks.setdefault(key, threading.Lock())
-            with frame_lock:
-                if not frame_path(case, hour).is_file():
-                    try:
-                        goes_frame(case, hour)
-                    except Exception as error:
-                        with lock: goes_failures[key] = (monotonic(), f'Satellite frame unavailable: {error}')
-                        return self.reply(502, {'error':f'Satellite frame unavailable: {error}'})
-            self.send_file(frame_path(case, hour))
+            self.send_file(root / parts[1] / parts[2])
 
         def send_file(self, target):
             if not target.is_file():

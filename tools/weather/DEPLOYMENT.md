@@ -63,11 +63,3 @@ Sources: [HRRR description](https://rapidrefresh.noaa.gov/hrrr/), [NOAA archive]
 The ordinary CI job runs build and weather-tool checks. GPU checks need a WebGPU adapter: they passed locally on NVIDIA hardware, while a Windows software-adapter attempt was unavailable. For manual CI GPU runs, configure a trusted self-hosted Windows runner tagged `webgpu`, with Chrome installed, set repository variable `WEBNADO_GPU_RUNNER=true`, and dispatch the checks workflow. Do not expose this runner to untrusted pull-request code.
 
 Prepared cases inherit the selected simulation resolution; choose High to match the research grid. Coarser previews can behave differently. Source temperature slices show absolute kelvin, whereas the solver temperature debug view shows potential-temperature perturbations, so their colors are not directly comparable.
-
-## Satellite comparison frames
-
-The demo's "Compare with satellite" widget shows GOES-East visible imagery (ABI band 2, CONUS, 500 m) next to the
-simulation's top view, once per simulated hour. The worker answers `GET /data/<id>/goes-hNN.json` (hours 0-6) by
-downloading the nearest scan from NOAA's public AWS archive (about 67 MB, roughly 10 s), cropping 64 km around the
-case, and caching the result next to the case. Failures are remembered for ten minutes. Static prepared cases need
-their frames generated ahead of time: `python goes.py <case dir> --hours 0 1 2`. This needs `h5py`.

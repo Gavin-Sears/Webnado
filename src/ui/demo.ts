@@ -4,7 +4,6 @@ import { prepareInitialWeather, weatherApiEndpoint } from '../weather/weather_ap
 import { experimentUrl, preparedCases, preparedCaseUrl, type PreparedCase } from '../weather/weather_selection';
 import { groundTruth } from './ground_truth';
 import { showWeatherLoading, type WeatherLoading } from './weather_loading';
-import { SatelliteCompare } from './satellite_compare';
 import { loadDemoState, saveDemoState, soundingParams } from './demo_state';
 import { browserTimeZone, formatLocal, fromInputValue, timeZoneAt, toInputValue, validTimeZone, zoneAbbreviation } from './local_time';
 import './demo.css';
@@ -358,28 +357,6 @@ export function buildDemoControls(stage: Stage, renderer: VolumetricRenderer) {
     });
     compareLabel.append(compare, element('span', '', 'Compare with ground truth'));
 
-    // GOES visible imagery only matches HRRR runs; GFS hurricane boxes are far larger than the saved frames.
-    const satelliteLabel = element('label', 'demo-check');
-    const manifestUrl = query.get('weather');
-    if (weather.spatial && weather.spatial.manifest.model !== 'GFS' && !hurricane && manifestUrl) {
-        const satellite = element('input');
-        satellite.type = 'checkbox';
-        const widget = new SatelliteCompare(stage, manifestUrl, () => {
-            satellite.checked = false;
-            widget.show(false);
-            saveDemoState({ satellite: false });
-        });
-        satellite.checked = !!saved.satellite;
-        widget.show(satellite.checked);
-        satellite.addEventListener('change', () => {
-            widget.show(satellite.checked);
-            saveDemoState({ satellite: satellite.checked });
-        });
-        satelliteLabel.append(satellite, element('span', '', 'Compare with satellite'));
-    } else {
-        satelliteLabel.hidden = true;
-    }
-
     const status = element('p', 'demo-status');
     status.setAttribute('role', 'status');
     const loadedPlace = query.get('place') ?? `${weather.site.latitude.toFixed(4)}, ${weather.site.longitude.toFixed(4)}`;
@@ -388,7 +365,7 @@ export function buildDemoControls(stage: Stage, renderer: VolumetricRenderer) {
     labUrl.searchParams.set('lab', '');
     lab.href = labUrl.href;
 
-    body.append(locationWeather, storms, views, run, compareLabel, satelliteLabel, status, lab);
+    body.append(locationWeather, storms, views, run, compareLabel, status, lab);
     document.body.append(panel);
 
     const refresh = () => {
