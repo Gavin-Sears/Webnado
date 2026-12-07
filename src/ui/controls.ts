@@ -4,6 +4,7 @@ import type { VolumetricRenderer } from '../renderers/volumetric';
 import { constants, domainName, domains, resolutionName, resolutions, tkeModelName } from '../shaders/shaders';
 import { buildWeatherSelection } from '../weather/weather_selection';
 import { buildSourceView } from '../weather/source_view';
+import { buildGroundTruth } from './ground_truth';
 import { help } from './help';
 import './controls.css';
 
@@ -20,11 +21,13 @@ export function buildControls(stage: Stage, renderer: VolumetricRenderer) {
     const inspect = gui.addFolder('Inspect');
     const advanced = gui.addFolder('Advanced');
     const workspaces = { Run: run, Inspect: inspect, Advanced: advanced };
+    let advancedTab: HTMLButtonElement | undefined;
     for (const [name, folder] of Object.entries(workspaces)) {
         folder.$title.hidden = true;
         const button = document.createElement('button');
         button.textContent = name;
         button.setAttribute('aria-label', name);
+        if (name === 'Advanced') advancedTab = button;
         button.addEventListener('click', () => {
             for (const [label, workspace] of Object.entries(workspaces)) {
                 workspace.show(label === name);
@@ -57,7 +60,7 @@ export function buildControls(stage: Stage, renderer: VolumetricRenderer) {
     help(advanced, 'These controls change the experiment. Loading a weather case restores its baseline settings.');
     help(inspect, 'Colors show a diagnostic field, not a photograph of a tornado. Change the scale if a view becomes saturated.');
     renderer.buildGui(advanced, inspect);
-    buildSourceView(inspect, stage.weather, () => stage.solver.storm.elapsed);
+    buildSourceView(inspect, stage.weather, () => stage.solver.storm.elapsed, stage.fields, renderer);
     if (constants.hurricane && stage.weather.spatial) {
         const measurements = inspect.addFolder('Hindcast time');
         measurements.add(stage.weather, 'validTime').name(constants.initialWeatherOnly ? 'Snapshot UTC' : 'Weather UTC').listen().disable();
@@ -103,4 +106,8 @@ export function buildControls(stage: Stage, renderer: VolumetricRenderer) {
     stage.debris.buildGui(advanced, stage.solver.storm.enabled
         ? () => stage.solver.storm.cloudRotationLocation ?? stage.solver.storm.rotationLocation : undefined);
     for (const folder of advanced.folders) folder.close();
+    // Compare with ground truth. view=compare opens Advanced on that folder
+    // after Start both reloads onto the packed cube.
+    buildGroundTruth(advanced, stage, renderer);
+    if (new URLSearchParams(location.search).get('view') === 'compare') advancedTab?.click();
 }

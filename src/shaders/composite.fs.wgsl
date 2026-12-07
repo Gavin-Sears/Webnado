@@ -1,9 +1,35 @@
 // Upsamples the raymarch target, puts it over the scene, then converts to sRGB.
 
+// Same layout as raymarch.fs.wgsl. Only compareMode is read here.
+struct RaymarchParams {
+    sunDir: vec3f,
+    phaseG: f32,
+    sunColor: vec3f,
+    extinction: f32,
+    ambientColor: vec3f,
+    stepCells: f32,
+    targetSize: vec2u,
+    maxSteps: u32,
+    shadowSteps: u32,
+    shadowDistance: f32,
+    jitterFrames: u32,
+    brickSkipping: u32,
+    debugView: u32,
+    debugScale: f32,
+    debugBoost: u32,
+    msOctaves: u32,
+    msAttenuation: f32,
+    msContribution: f32,
+    msEccentricity: f32,
+    blueNoiseToggle: u32,
+    compareMode: u32
+}
+
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
 @group(0) @binding(1) var sceneColor: texture_2d<f32>;
 @group(0) @binding(2) var sceneDepth: texture_depth_2d;
 @group(0) @binding(3) var volume: texture_2d<f32>;     // rgb light, a transmittance (not opacity)
+@group(0) @binding(4) var<uniform> params: RaymarchParams;
 
 // The difference in depth between two texels we average must be less than this value.
 const depthTolerance = 0.1;
@@ -89,11 +115,49 @@ fn linearToSrgb(c: vec3f) -> vec3f {
     return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308));
 }
 
+// Same split as splitPicture() in raymarch.fs.wgsl. The volume target already
+// holds the two letterboxed pictures. The ground was rendered once, full
+// frame, so a pixel in the left or right band samples sceneColor at the
+// full-frame uv, not at its canvas coordinate.
+fn splitPicture(uv: vec2f) -> vec3f {
+    let localX = select(uv.x * 2.0, (uv.x - 0.5) * 2.0, uv.x >= 0.5);
+    let imageY = (uv.y - 0.25) * 2.0;
+    let inside = select(0.0, 1.0, imageY >= 0.0 && imageY <= 1.0);
+    return vec3f(localX, clamp(imageY, 0.0, 1.0), inside);
+}
+
+fn volumeBilinear(uv: vec2f, lowSize: vec2i) -> vec4f {
+    let lowPos = uv * vec2f(lowSize) - 0.5;
+    let base = vec2i(floor(lowPos));
+    let f = lowPos - floor(lowPos);
+    var sum = vec4f(0.0);
+    for (var n = 0; n < 4; n++) {
+        let offset = vec2i(n & 1, n >> 1);
+        let low = clamp(base + offset, vec2i(0), lowSize - 1);
+        let weight = select(1.0 - f.x, f.x, offset.x == 1) * select(1.0 - f.y, f.y, offset.y == 1);
+        sum += weight * textureLoad(volume, low, 0);
+    }
+    return sum;
+}
+
 @fragment
 fn main(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(fragCoord.xy);
     let fullSize = vec2i(textureDimensions(sceneDepth));
     let lowSize = vec2i(textureDimensions(volume));
+    let uv = (vec2f(pixel) + 0.5) / vec2f(fullSize);
+
+    if (params.compareMode == 2u) {
+        let picture = splitPicture(uv);
+        if (abs(uv.x - 0.5) < 0.002 || picture.z < 0.5) {
+            let sky = textureLoad(sceneColor, vec2i(fullSize.x / 2, 1), 0).rgb;
+            return vec4f(linearToSrgb(ACESToneMap(sky)), 1.0);
+        }
+        let scenePx = min(vec2i(picture.xy * vec2f(fullSize)), fullSize - 1);
+        let cloud = volumeBilinear(uv, lowSize);
+        let scene = textureLoad(sceneColor, scenePx, 0).rgb;
+        return vec4f(linearToSrgb(ACESToneMap(scene * cloud.a + cloud.rgb)), 1.0);
+    }
 
     var cloud: vec4f;
     if (all(lowSize == fullSize)) {

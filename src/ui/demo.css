@@ -364,6 +364,27 @@
     }
 }
 
+/* Same two views as the lab folder. The demo panel sits on the right, so the
+   labels stop short of it. */
+.ground-split-labels {
+    display: none;
+}
+
+body.ground-split .ground-split-labels {
+    position: fixed;
+    top: 12px;
+    left: 0;
+    right: 324px;
+    z-index: 2;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    pointer-events: none;
+    color: #e8eef2;
+    font: 600 14px/1 system-ui, sans-serif;
+    text-align: center;
+    text-shadow: 0 1px 2px #000;
+}
+
 
 
 
