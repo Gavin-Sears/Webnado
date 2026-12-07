@@ -29,6 +29,112 @@ fn shiftStormWindow(@builtin(global_invocation_id) id: vec3u) {
     textureStore(turbulenceOut, cell, energyValue);
 }
 
+@group(0) @binding(39) var<storage, read_write> weatherFacesOut: array<f32>;
+
+// id.x runs along the side, id.y is the level, id.z picks x = 0, x = gridX, z = 0 or z = gridZ.
+@compute @workgroup_size(8, 8, 1)
+fn fillWeatherFaces(@builtin(global_invocation_id) id: vec3u) {
+    let axis = select(0, 2, id.z >= 2u);
+    let along = 2 - axis;
+    if (!spatialWeather || id.z >= 4u || id.y >= u32(gridDims.y) || id.x >= u32(gridDims[along])) {
+        return;
+    }
+    var cell = vec3i(0, i32(id.y), 0);
+    cell[along] = i32(id.x);
+    cell[axis] = select(0, gridDims[axis], id.z % 2u == 1u);
+    // The same evaluation fieldFaceVelocity used to make for every boundary face it read.
+    var offset = vec3f(0.5);
+    offset[axis] = 0.0;
+    weatherFacesOut[weatherFaceIndex(cell, axis)] = spatialState(vec3f(cell) + offset).wind[axis];
+}
+
+// Open outflow. HRRR's wind stays on every face where air enters. Where it leaves, the face takes the wind of the
+// nearest interior face (zero gradient), so flow that has evolved inside the box is not forced to slow down or speed
+// up at the edge, which would push air up or down along that side. One workgroup rescales the leaving flux so the
+// box keeps the mass balance the pressure solve needs. Falls back to HRRR's faces when the interior flow is unusable.
+const outflowThreads = 256u;
+var<workgroup> outflowSums: array<vec2f, 256>;
+
+struct OutflowFace {
+    cell: vec3i,
+    axis: i32,
+    index: u32,
+    outward: f32,   // +1 where the face normal points out of the box
+    weight: f32,    // density times face area
+}
+
+fn outflowFace(index: u32) -> OutflowFace {
+    let dims = vec3u(gridDims);
+    var face: OutflowFace;
+    face.index = index;
+    var side: u32;
+    var along: u32;
+    var level: u32;
+    if (index < 2u * dims.y * dims.z) {
+        face.axis = 0;
+        side = index / (dims.y * dims.z);
+        level = (index % (dims.y * dims.z)) / dims.z;
+        along = index % dims.z;
+        face.cell = vec3i(select(0, gridDims.x, side == 1u), i32(level), i32(along));
+    } else {
+        let rest = index - 2u * dims.y * dims.z;
+        face.axis = 2;
+        side = rest / (dims.y * dims.x);
+        level = (rest % (dims.y * dims.x)) / dims.x;
+        along = rest % dims.x;
+        face.cell = vec3i(i32(along), i32(level), select(0, gridDims.z, side == 1u));
+    }
+    face.outward = select(-1.0, 1.0, side == 1u);
+    let area = cellSize.y * select(cellSize.x, cellSize.z, face.axis == 0);
+    face.weight = select(0.0, airFaceDensity(face.cell, face.axis) * area, faceOpen(face.cell, face.axis));
+    return face;
+}
+
+// Outward speed through the face: HRRR's where air enters, the interior's where HRRR has it leaving.
+fn outflowSpeed(face: OutflowFace) -> vec2f {
+    let weather = face.outward * weatherFacesOut[face.index];
+    if (weather <= 0.0) {
+        return vec2f(weather, 0.0);
+    }
+    var inner = face.cell;
+    inner[face.axis] = select(1, gridDims[face.axis] - 1, face.outward > 0.0);
+    return vec2f(0.0, max(face.outward * textureLoad(velocityIn, inner, 0)[face.axis], 0.0));
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn openWeatherOutflow(@builtin(local_invocation_index) thread: u32) {
+    if (!spatialWeather) {
+        return;
+    }
+    let total = 2u * u32(gridDims.y) * u32(gridDims.x + gridDims.z);
+    var sums = vec2f(0);   // x: fixed inflow flux (negative), y: open outflow flux
+    for (var index = thread; index < total; index += outflowThreads) {
+        let face = outflowFace(index);
+        sums += face.weight * outflowSpeed(face);
+    }
+    outflowSums[thread] = sums;
+    workgroupBarrier();
+    for (var stride = outflowThreads / 2u; stride > 0u; stride /= 2u) {
+        if (thread < stride) {
+            outflowSums[thread] += outflowSums[thread + stride];
+        }
+        workgroupBarrier();
+    }
+    let flux = outflowSums[0];
+    let scale = -flux.x / max(flux.y, 1e-12);
+    // Every thread reaches the same decision; each then writes only the faces it read.
+    if (flux.y <= 0.0 || scale < 0.2 || scale > 5.0) {
+        return;
+    }
+    for (var index = thread; index < total; index += outflowThreads) {
+        let face = outflowFace(index);
+        let speed = outflowSpeed(face);
+        if (face.outward * weatherFacesOut[index] > 0.0) {
+            weatherFacesOut[index] = face.outward * scale * speed.y;
+        }
+    }
+}
+
 @compute @workgroup_size(8, 8, 4)
 fn shiftSurfaceResiduals(@builtin(global_invocation_id) id: vec3u) {
     if (id.y != 0u || id.x >= u32(gridDims.x) || id.z >= u32(gridDims.z)) {

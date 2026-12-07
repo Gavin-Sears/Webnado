@@ -47,7 +47,7 @@ export class SpatialWeather {
         const expected = this.headerFloats + this.width * this.depth * this.levels * manifest.frames * 16 + surfaceValues;
         if (![1, 2, 3].includes(manifest.version) || values.length !== expected
             || manifest.bytes !== values.byteLength || values[3] !== manifest.frames
-            || manifest.frames < 1 || manifest.frames > 4
+            || manifest.frames < 1 || manifest.frames > 5
             || manifest.shape.join() !== [this.width, this.levels, this.depth].join()) {
             throw new Error('Spatial weather dimensions do not match the manifest.');
         }
@@ -222,7 +222,8 @@ export class SpatialWeather {
                 * this.sample(face.east, face.height, face.south, frame)[face.axis], 0);
             const correction = flux / area;
             corrections.push(correction);
-            this.values[20 + frame] = correction;
+            // Header floats 20-23 hold frames 0-3; a fifth frame uses the spare float 28 (common.wgsl, spatialCorrection).
+            this.values[frame < 4 ? 20 + frame : 28] = correction;
         }
         return corrections;
     }

@@ -6,8 +6,17 @@ fn absoluteThermo(field: texture_3d<f32>, position: vec3f) -> vec4f {
     return sampleThermoField(field, position) + vec4f(background(position.y).state.xy, 0, 0);
 }
 
+// Departure point (back along the flow), then the forward trace. One call site keeps the shader small.
+fn traceBothWays(position: vec3f) -> array<vec3f, 2> {
+    var traced: array<vec3f, 2>;
+    for (var direction = 0; direction < 2; direction++) {
+        traced[direction] = traceField(forceIn, position, select(parameters.dt, -parameters.dt, direction == 1));
+    }
+    return traced;
+}
+
 @compute @workgroup_size(8, 8, 4)
-fn correctAdvection(@builtin(global_invocation_id) id: vec3u) {
+fn correctVelocityAdvection(@builtin(global_invocation_id) id: vec3u) {
     let cell = vec3i(id);
     if (!inside(cell)) {
         return;
@@ -18,8 +27,9 @@ fn correctAdvection(@builtin(global_invocation_id) id: vec3u) {
             continue;
         }
         let position = vec3f(cell) + faceOffset(axis);
-        let departure = traceField(forceIn, position, parameters.dt);
-        let returning = traceField(forceIn, position, -parameters.dt);
+        let traced = traceBothWays(position);
+        let departure = traced[0];
+        let returning = traced[1];
         let forward = faceVelocity(cell, axis);
         velocity[axis] = forward;
         if (!insidePosition(departure) || !insidePosition(returning)) {
@@ -43,12 +53,21 @@ fn correctAdvection(@builtin(global_invocation_id) id: vec3u) {
         velocity[axis] = corrected;
     }
     textureStore(velocityOut, cell, vec4f(velocity, 0));
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn correctThermoAdvection(@builtin(global_invocation_id) id: vec3u) {
+    let cell = vec3i(id);
+    if (!inside(cell)) {
+        return;
+    }
 
     var state = vec4f(0);
     if (fluid(cell)) {
         let position = vec3f(cell) + vec3f(0.5);
-        let departure = traceField(forceIn, position, parameters.dt);
-        let returning = traceField(forceIn, position, -parameters.dt);
+        let traced = traceBothWays(position);
+        let departure = traced[0];
+        let returning = traced[1];
         let ambient = vec4f(background(position.y).state.xy, 0, 0);
         state = textureLoad(thermoIn, cell, 0);
         if (insidePosition(departure) && insidePosition(returning)) {

@@ -66,6 +66,8 @@ export const constants = {
     spatialWeather: Number(spatialCase),
     initialWeatherOnly: Number(spatialCase && weatherQuery.get('weatherMode') === 'initial'),
     hurricane: Number(hurricaneCase),
+    // HRRR boxes let air leave at the interior's wind; ?outflow=fixed holds every side at HRRR's wind.
+    openOutflow: Number(spatialCase && !hurricaneCase && weatherQuery.get('outflow') !== 'fixed'),
     oceanTemperature: weatherQuery.get('ocean') === 'cool' ? 296.15 : 303.15,
     preciseScalars: Number(scalarPrecision === '32'),
     scalarFormat: scalarPrecision === '32' ? 'rgba32float' as const : 'rgba16float' as const,

@@ -6,6 +6,7 @@ import { Fields } from "./fields";
 import { Debris } from "../gis/debris";
 import { constants } from '../shaders/shaders';
 import { labMode } from '../mode';
+import { setLoadingMessage } from '../ui/loading';
 
 // The center of the simulated box on Earth, shared by weather and tiles
 export interface Site {
@@ -50,24 +51,27 @@ export class Stage {
             if (!input) {
                 throw new Error('This experiment needs a spatial weather manifest URL (?weather=...).');
             }
+            setLoadingMessage('Loading the 3D weather snapshot');
             await weather.loadSpatial(input);
             if (constants.hurricane && weather.spatial?.manifest.model !== 'GFS') {
                 throw new Error('Hurricane hindcasts need a GFS weather manifest with ocean temperatures.');
             }
         }
 
+        setLoadingMessage('Preparing terrain');
         const gis = await GisTerrain.create(site);
         await gis.connect(fields);
         if (weather.spatial && !weather.spatialFlat) {
             gis.useSpatialTerrain(weather.spatial);
         } else if (weather.spatial && weather.spatialFlat) {
             gis.status = 'Flat comparison terrain for the weather window';
-            gis.showWeatherSite(weather.spatial.manifest.groundMsl);
+            gis.showWeatherSite(weather.spatial.manifest.groundMsl, query.get('scene') === 'cesium');
         } else if (!labMode && !atmosphericCase) {
             gis.showLocation(site.latitude, site.longitude);
         }
 
-        const solver = new FluidSolver(fields, weather);
+        setLoadingMessage('Starting the fluid solver');
+        const solver = await FluidSolver.create(fields, weather, name => setLoadingMessage(`Compiling fluid solver · ${name}`));
         gis.windowOffset = () => [solver.storm.windowEast, solver.storm.windowNorth];
         weather.onApplied = () => solver.reset();
         if (constants.spatialWeather) {

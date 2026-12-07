@@ -170,13 +170,13 @@ export class GisTerrain {
         folder.add(this, 'status').name('Status').listen().disable();
     }
 
-    // For looks only. Obstacles would stop the domain from following the storm.
-    showWeatherSite(groundMsl: number) {
+    // Stream tiles for display without changing the weather experiment's collision grid.
+    showWeatherSite(groundMsl: number, buildings: boolean) {
         this.source = 'cesium';
         this.automaticElevation = false;
         this.elevation = groundMsl;
         this.demo.visible = false; // before load()'s first await
-        void this.load({ buildings: false });
+        void this.load({ buildings });
     }
 
     // A flat floor without a Cesium token

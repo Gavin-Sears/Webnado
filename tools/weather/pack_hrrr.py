@@ -16,8 +16,9 @@ def main():
     parser.add_argument('--latitude', type=float)
     parser.add_argument('--longitude', type=float)
     args = parser.parse_args()
-    if not 1 <= len(args.snapshots) <= 4:
-        raise ValueError('Supply one to four hourly snapshots for the browser input budget.')
+    # The browser's time-varying weather buffer is 128 MiB: five frames of a 64 km case (~124 MB).
+    if not 1 <= len(args.snapshots) <= 5:
+        raise ValueError('Supply one to five hourly snapshots for the browser input budget.')
     sources = [json.loads(path.with_suffix('.source.json').read_text()) for path in args.snapshots]
     data = [np.load(path) for path in args.snapshots]
     first = data[0]

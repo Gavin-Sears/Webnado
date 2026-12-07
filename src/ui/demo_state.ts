@@ -9,6 +9,7 @@ export interface DemoState {
     sounding?: Partial<Record<typeof SOUNDING_PARAMS[number], string>>;
     view?: string;
     compare?: boolean;
+    satellite?: boolean;
     collapsed?: boolean;
 }
 

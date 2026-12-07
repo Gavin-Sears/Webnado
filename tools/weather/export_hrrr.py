@@ -1,15 +1,22 @@
 """Extract an authentic regional HRRR state without downloading the whole model file."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
+import threading
+import time
 
 import numpy as np
 import requests
+
+# Measured on a home connection: 16 keep-alive streams saturate it, 64 is slower.
+DOWNLOAD_STREAMS = 16
+DECODE_PROCESSES = max(1, min(6, (os.cpu_count() or 2) - 2))
 
 
 def arguments():
@@ -29,28 +36,94 @@ def arguments():
 
 def inventory(text):
     records = []
-    for line in text.splitlines():
+    for index, line in enumerate(text.splitlines()):
         parts = line.split(':')
-        records.append({'offset': int(parts[1]), 'variable': parts[3], 'level': parts[4]})
+        records.append({'offset': int(parts[1]), 'variable': parts[3], 'level': parts[4], 'index': index})
     for current, following in zip(records, records[1:]):
         current['end'] = following['offset'] - 1
     return records
 
 
-def message(url, record, cache):
-    path = cache / f"{record['offset']}.grib2"
-    expected = record['end'] - record['offset'] + 1
-    if not path.exists() or path.stat().st_size != expected:
-        response = requests.get(url, headers={
-            'Range': f"bytes={record['offset']}-{record['end']}"
-        }, timeout=90)
-        response.raise_for_status()
-        if response.status_code != 206 or len(response.content) != expected:
-            raise ValueError('The archive did not return the requested GRIB byte range.')
+def message_path(cache, record):
+    return cache / f"{record['offset']}.grib2"
+
+
+def cached(cache, record):
+    path = message_path(cache, record)
+    return path.exists() and path.stat().st_size == record['end'] - record['offset'] + 1
+
+
+def contiguous_runs(records):
+    """Group records that sit back to back in the file, so one range request fetches each group."""
+    runs = []
+    for record in sorted(records, key=lambda item: item['offset']):
+        if runs and runs[-1][-1]['index'] + 1 == record['index']:
+            runs[-1].append(record)
+        else:
+            runs.append([record])
+    return runs
+
+
+_session = threading.local()
+
+
+def session():
+    if not hasattr(_session, 'value'):
+        _session.value = requests.Session()
+    return _session.value
+
+
+def download_run(url, run, cache):
+    """Fetch one contiguous run and store each GRIB message separately, keyed by its byte offset."""
+    start, end = run[0]['offset'], run[-1]['end']
+    for attempt in range(3):
+        try:
+            response = session().get(url, headers={'Range': f'bytes={start}-{end}'}, timeout=90)
+            response.raise_for_status()
+            content = response.content
+            if response.status_code != 206 or len(content) != end - start + 1:
+                raise ValueError('The archive did not return the requested GRIB byte range.')
+            break
+        except (requests.RequestException, ValueError):
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt)
+    for record in run:
+        path = message_path(cache, record)
         temporary = path.with_suffix('.partial')
-        temporary.write_bytes(response.content)
+        temporary.write_bytes(content[record['offset'] - start:record['end'] - start + 1])
         temporary.replace(path)
-    return path.read_bytes()
+    return run
+
+
+def report(**progress):
+    print('PROGRESS ' + json.dumps(progress), flush=True)
+
+
+def decoder_setup(packages):
+    if packages:
+        sys.path.append(packages)
+
+
+def extract(path, record, ny, nx, lower, upper):
+    """Decode one full-CONUS message and crop it. Runs in a worker process."""
+    import eccodes as ec
+    raw = Path(path).read_bytes()
+    handle = ec.codes_new_from_message(raw)
+    try:
+        values = ec.codes_get_values(handle).reshape(ny, nx)
+        crop = values[lower[1]:upper[1], lower[0]:upper[0]].astype(np.float32)
+        if not np.isfinite(crop).all() or ec.codes_get(handle, 'numberOfMissing'):
+            raise ValueError(f"Missing values in {record['variable']} {record['level']}")
+        units = ec.codes_get(handle, 'units')
+        # Older NCEP files use this parameter with a master table predating its ecCodes entry.
+        identity = [ec.codes_get(handle, key) for key in
+                    ['discipline', 'parameterCategory', 'parameterNumber']]
+        if record['variable'] == 'CIMIXR' and units == 'unknown' and identity == [0, 1, 82]:
+            units = 'kg kg**-1'
+        return crop, units, hashlib.sha256(raw).hexdigest(), ec.codes_get(handle, 'stepType')
+    finally:
+        ec.codes_release(handle)
 
 
 def earth_wind(u, v, convergence):
@@ -88,7 +161,17 @@ def main():
     if len(selected) != len(levels) * len(variables) + len(surface_variables):
         raise ValueError('The archive inventory is missing a requested native-level field.')
 
-    first = ec.codes_new_from_message(message(url, selected[0], cache))
+    total_bytes = sum(record['end'] - record['offset'] + 1 for record in selected)
+    missing = [run for run in contiguous_runs(selected) if not all(cached(cache, record) for record in run)]
+    downloaded = total_bytes - sum(record['end'] - record['offset'] + 1 for run in missing for record in run)
+    report(stage='download', bytes=downloaded, totalBytes=total_bytes, fields=0, totalFields=len(selected))
+    # The grid description comes from the first message, so fetch its run before the rest.
+    first_run = next((run for run in missing if selected[0] in run), None)
+    if first_run:
+        download_run(url, first_run, cache)
+        missing.remove(first_run)
+        downloaded += sum(record['end'] - record['offset'] + 1 for record in first_run)
+    first = ec.codes_new_from_message(message_path(cache, selected[0]).read_bytes())
     def get(key):
         return ec.codes_get(first, key)
     if get('gridType') != 'lambert' or get('jScansPositively') != 1:
@@ -116,35 +199,49 @@ def main():
     relative = get('uvRelativeToGrid')
     ec.codes_release(first)
 
+    # Download runs on threads and decode finished messages in worker processes at the same time.
+    # ecCodes stays single-threaded per process; its Windows codec DLLs are not reentrant.
+    results = {}
+    order = {id(record): position for position, record in enumerate(selected)}
+    downloads = ThreadPoolExecutor(max_workers=DOWNLOAD_STREAMS)
+    decoders = ProcessPoolExecutor(max_workers=DECODE_PROCESSES, initializer=decoder_setup,
+                                   initargs=(str(args.python_packages.resolve()) if args.python_packages else None,))
+    try:
+        def decode(records):
+            return {decoders.submit(extract, str(message_path(cache, record)), record, ny, nx, lower, upper): record
+                    for record in records}
+        decoding = decode([record for record in selected
+                           if not any(record in run for run in missing)])
+        downloading = {downloads.submit(download_run, url, run, cache) for run in missing}
+        last_report = 0.0
+        while downloading or decoding:
+            done, _ = wait([*downloading, *decoding], return_when=FIRST_COMPLETED)
+            for future in done:
+                if future in downloading:
+                    downloading.remove(future)
+                    run = future.result()
+                    downloaded += sum(record['end'] - record['offset'] + 1 for record in run)
+                    decoding.update(decode(run))
+                else:
+                    record = decoding.pop(future)
+                    results[order[id(record)]] = (record, *future.result())
+            now = time.monotonic()
+            if now - last_report > 0.25 or not (downloading or decoding):
+                last_report = now
+                report(stage='download' if downloading else 'decode', bytes=downloaded,
+                       totalBytes=total_bytes, fields=len(results), totalFields=len(selected))
+    finally:
+        downloads.shutdown(cancel_futures=True)
+        decoders.shutdown(cancel_futures=True)
+
     provenance = []
     fields = {}
-    def extract(record, raw):
-        handle = ec.codes_new_from_message(raw)
-        try:
-            values = ec.codes_get_values(handle).reshape(ny, nx)
-            crop = values[lower[1]:upper[1], lower[0]:upper[0]].astype(np.float32)
-            if not np.isfinite(crop).all() or ec.codes_get(handle, 'numberOfMissing'):
-                raise ValueError(f"Missing values in {record['variable']} {record['level']}")
-            units = ec.codes_get(handle, 'units')
-            # Older NCEP files use this parameter with a master table predating its ecCodes entry.
-            identity = [ec.codes_get(handle, key) for key in
-                        ['discipline', 'parameterCategory', 'parameterNumber']]
-            if record['variable'] == 'CIMIXR' and units == 'unknown' and identity == [0, 1, 82]:
-                units = 'kg kg**-1'
-            return record, crop, units, hashlib.sha256(raw).hexdigest(), ec.codes_get(handle, 'stepType')
-        finally:
-            ec.codes_release(handle)
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for start in range(0, len(selected), 8):
-            batch = selected[start:start + 8]
-            downloads = pool.map(lambda record: message(url, record, cache), batch)
-            # ecCodes decoding stays on one thread; its Windows codec DLLs are not reentrant.
-            for record, raw in zip(batch, downloads):
-                record, crop, units, checksum, step_type = extract(record, raw)
-                fields[(record['variable'], record['level'])] = crop
-                provenance.append({**record, 'units': units, 'sha256': checksum, 'stepType': step_type})
-            print(f'{min(start + 8, len(selected))}/{len(selected)} fields extracted', flush=True)
+    # Same order as before, so manifests stay identical to a serial extraction.
+    for position in range(len(selected)):
+        record, crop, units, checksum, step_type = results[position]
+        record = {key: value for key, value in record.items() if key != 'index'}
+        fields[(record['variable'], record['level'])] = crop
+        provenance.append({**record, 'units': units, 'sha256': checksum, 'stepType': step_type})
 
     def stack(variable):
         return np.stack([fields[(variable, f'{level} hybrid level')] for level in levels])

@@ -13,7 +13,10 @@ export class StormExperiment {
     liftSpeed = 10;
     radius = 10000;
     liftHeight = 1500;
-    highOrder = true;
+    // Opt-in only (?advection=first-order): skips compiling the correction kernels on weak GPUs.
+    readonly firstOrderOnly = !!constants.spatialWeather
+        && new URLSearchParams(location.search).get('advection') === 'first-order';
+    highOrder = !this.firstOrderOnly;
     balanceReference = new URLSearchParams(location.search).get('balance') !== 'off';
     followStorm = new URLSearchParams(location.search).get('follow') === '1';
     windowEast = 0;
@@ -70,7 +73,7 @@ export class StormExperiment {
             folder.add(this, 'liftDuration', 60, 1200, 30).name('Initial lifting duration (s)');
             folder.add(this, 'liftSpeed', 1, 20, 1).name('Initial updraft (m/s)');
         }
-        folder.add(this, 'highOrder').name('Higher-order advection');
+        folder.add(this, 'highOrder').name('Higher-order advection').disable(this.firstOrderOnly);
         folder.add(this, 'followStorm').name('Move window (experimental)').disable(this.weatherDriven);
         folder.add(this, 'windowEast').name('Window east offset (m)').listen().disable();
         folder.add(this, 'windowNorth').name('Window north offset (m)').listen().disable();

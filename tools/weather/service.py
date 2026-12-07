@@ -3,21 +3,32 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 from pathlib import Path
 import threading
 from time import monotonic
 from urllib.parse import urlparse
 
+from goes import MAX_OFFSET_HOURS, frame_path, goes_frame
 from prepare import identifier, prepare, validate
 
+GOES_FILE = re.compile(r'goes-h(\d\d)\.json')
 
-def serve(root, host, port, origin):
+
+def serve(root, host, port, origin, raw_cache_gb=4.0):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
+    # Full-CONUS HRRR messages shared by every job: other areas at a cached hour skip the download.
+    # Not served over HTTP; /data/ only answers 24-character case identifiers.
+    raw_cache = root / 'raw' if raw_cache_gb > 0 else None
+    raw_cache_bytes = int(raw_cache_gb * 1024**3)
     pool = ThreadPoolExecutor(max_workers=1)
     jobs = {}
     limits = {}
     lock = threading.Lock()
+    # One download per satellite frame; a failure is remembered for ten minutes instead of retried per request.
+    goes_locks = {}
+    goes_failures = {}
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, data):
@@ -71,13 +82,11 @@ def serve(root, host, port, origin):
                     jobs[key] = {'id':key, 'status':'queued', 'message':'Waiting for the weather worker'}
                     response = dict(jobs[key])
                 def work():
-                    def progress(message):
-                        with lock: jobs[key].update(status='working', message=message)
+                    def progress(message, detail=None):
+                        with lock: jobs[key].update(status='working', message=message, progress=detail or {})
                     try:
-                        if initial:
-                            prepare(settings, root, progress, frames=1)
-                        else:
-                            prepare(settings, root, progress)
+                        prepare(settings, root, progress, frames=1 if initial else 3,
+                                raw_cache=raw_cache, raw_cache_bytes=raw_cache_bytes)
                         with lock: jobs[key].update(status='ready', manifest=f'data/{key}/manifest.json')
                     except Exception as error:
                         with lock: jobs[key].update(status='failed', message=str(error))
@@ -95,9 +104,33 @@ def serve(root, host, port, origin):
             parts = path.strip('/').split('/')
             if len(parts) != 3 or parts[0] != 'data' or len(parts[1]) != 24 or any(c not in '0123456789abcdef' for c in parts[1]):
                 return self.reply(404, {'error':'Unknown endpoint'})
-            if parts[2] not in ['manifest.json','state.bin']:
+            satellite = GOES_FILE.fullmatch(parts[2])
+            if parts[2] not in ['manifest.json','state.bin'] and not satellite:
                 return self.reply(404, {'error':'Unknown file'})
             target = root / parts[1] / parts[2]
+            if satellite and not target.is_file():
+                return self.satellite(root / parts[1], int(satellite.group(1)))
+            self.send_file(target)
+
+        def satellite(self, case, hour):
+            if hour > MAX_OFFSET_HOURS or not (case / 'manifest.json').is_file():
+                return self.reply(404, {'error':'No satellite frame for this case and hour'})
+            key = (case.name, hour)
+            with lock:
+                failure = goes_failures.get(key)
+                if failure and monotonic() - failure[0] < 600:
+                    return self.reply(502, {'error':failure[1]})
+                frame_lock = goes_locks.setdefault(key, threading.Lock())
+            with frame_lock:
+                if not frame_path(case, hour).is_file():
+                    try:
+                        goes_frame(case, hour)
+                    except Exception as error:
+                        with lock: goes_failures[key] = (monotonic(), f'Satellite frame unavailable: {error}')
+                        return self.reply(502, {'error':f'Satellite frame unavailable: {error}'})
+            self.send_file(frame_path(case, hour))
+
+        def send_file(self, target):
             if not target.is_file():
                 return self.reply(404, {'error':'Weather is not ready'})
             self.send_response(200)
@@ -120,5 +153,7 @@ if __name__ == '__main__':
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--origin', default='http://localhost:5173')
+    parser.add_argument('--raw-cache-gb', type=float, default=4.0,
+                        help='Keep downloaded HRRR forecast hours up to this size for reuse; 0 disables')
     args = parser.parse_args()
-    serve(args.data, args.host, args.port, args.origin)
+    serve(args.data, args.host, args.port, args.origin, args.raw_cache_gb)
