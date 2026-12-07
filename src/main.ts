@@ -14,6 +14,7 @@ async function start() {
     await initWebGPU();
     setLoadingMessage('Preparing the weather');
     const stage = await Stage.create();
+    setLoadingMessage('Creating the renderer');
     const renderer = new VolumetricRenderer(stage);
     hideLoadingWhenReady(stage, renderer);
     if (labMode) {

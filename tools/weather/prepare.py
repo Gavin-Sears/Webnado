@@ -9,6 +9,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parent
 
@@ -32,7 +34,61 @@ def identifier(settings, *, frames=3):
     metadata = dict(settings, frames=1) if frames == 1 else settings
     return hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()[:24]
 
-def prepare(settings, output, progress=print, *, frames=3):
+def trim_raw_cache(raw, limit_bytes, keep):
+    """Remove the least recently used forecast files until the raw cache fits its limit."""
+    if not raw.exists():
+        return
+    entries = []
+    for directory in raw.glob('*/*'):
+        if directory.is_dir():
+            size = sum(path.stat().st_size for path in directory.iterdir() if path.is_file())
+            entries.append((directory.stat().st_mtime, size, directory))
+    total = sum(size for _, size, _ in entries)
+    for _, size, directory in sorted(entries):
+        if total <= limit_bytes:
+            break
+        if directory.resolve() in keep:
+            continue
+        shutil.rmtree(directory, ignore_errors=True)
+        total -= size
+
+
+def run_export(command, report):
+    """Run export_hrrr.py, forwarding its PROGRESS lines."""
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, bufsize=1)
+    timer = threading.Timer(1800, process.kill)
+    timer.start()
+    try:
+        for line in process.stdout:
+            if line.startswith('PROGRESS '):
+                report(json.loads(line.removeprefix('PROGRESS ')))
+        if process.wait() != 0:
+            raise RuntimeError('HRRR extraction failed; see the worker log for details.')
+    finally:
+        timer.cancel()
+        if process.poll() is None:
+            process.kill()
+
+
+def describe(stage, lead, detail):
+    """Human-readable progress plus the fields the browser draws its progress bar from."""
+    total, done = detail.get('totalBytes') or 1, detail.get('bytes', 0)
+    fields, total_fields = detail.get('fields', 0), detail.get('totalFields') or 1
+    # Downloading dominates; decoding overlaps it and finishes just after.
+    fraction = 0.85 * done / total + 0.1 * fields / total_fields
+    if stage == 'download':
+        message = f'Downloading NOAA HRRR forecast hour {lead} · {done / 1e6:.0f} / {total / 1e6:.0f} MB'
+    else:
+        message = f'Decoding HRRR fields · {fields} / {total_fields}'
+    return message, dict(detail, stage=stage, fraction=min(fraction, 0.95))
+
+
+def print_progress(message, detail=None):
+    print(message, flush=True)
+
+
+def prepare(settings, output, progress=print_progress, *, frames=3, raw_cache=None, raw_cache_bytes=4 * 1024**3):
+    """raw_cache keeps full-CONUS GRIB messages between jobs; any area at the same hour reuses them."""
     import numpy as np
     settings = validate(settings)
     output = Path(output)
@@ -42,24 +98,36 @@ def prepare(settings, output, progress=print, *, frames=3):
         return target
     if shutil.disk_usage(output).free < 8 * 1024**3:
         raise ValueError('Weather preparation needs at least 8 GiB free temporary storage.')
+    # progress(message, detail): detail carries stage and fraction for the browser's progress bar.
+    def report(message, detail=None):
+        progress(message, detail)
     with tempfile.TemporaryDirectory(prefix='hrrr-', dir=output) as work:
         work = Path(work)
+        raw = Path(raw_cache) if raw_cache else work / 'raw'
         snapshots = []
+        used = set()
         for lead in range(settings['forecast'], settings['forecast'] + frames):
-            progress(f'Extracting forecast hour {lead}; this can take several minutes')
+            report(f'Checking NOAA HRRR forecast hour {lead}', {'stage': 'download', 'fraction': 0})
             snapshot = work / f'forecast-{lead:02}.npz'
-            command = [sys.executable, str(ROOT / 'export_hrrr.py'), '--date', settings['date'].replace('-', ''),
+            date = settings['date'].replace('-', '')
+            command = [sys.executable, str(ROOT / 'export_hrrr.py'), '--date', date,
                        '--hour', str(settings['hour']), '--forecast', str(lead),
                        '--latitude', str(settings['latitude']), '--longitude', str(settings['longitude']),
-                       '--width-km', '256', '--output', str(snapshot), '--cache', str(work / 'raw')]
-            subprocess.run(command, check=True, timeout=1800)
+                       '--width-km', '256', '--output', str(snapshot), '--cache', str(raw)]
+            directory = raw / date / f"hrrr.t{settings['hour']:02d}z.wrfnatf{lead:02d}.grib2"
+            used.add(directory.resolve())
+            if directory.exists():
+                directory.touch()  # most recently used
+            run_export(command, lambda detail, lead=lead: report(*describe(detail['stage'], lead, detail)))
             snapshots.append(snapshot)
+        if raw_cache:
+            trim_raw_cache(raw, raw_cache_bytes, used)
         with np.load(snapshots[0]) as data:
             distance = (data['latitude'] - settings['latitude'])**2 + (
                 (data['longitude'] - settings['longitude']) * np.cos(np.deg2rad(settings['latitude'])))**2
             index = np.unravel_index(distance.argmin(), distance.shape)
             ground = settings.get('groundMsl', float(data['terrain'][index]))
-        progress('Packing browser data')
+        report('Packing browser data', {'stage': 'pack', 'fraction': 0.97})
         packed = work / 'packed'
         subprocess.run([sys.executable, str(ROOT / 'pack_hrrr.py'), *map(str, snapshots),
                         '--output', str(packed), '--ground-msl', str(ground),

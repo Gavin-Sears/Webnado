@@ -5,15 +5,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
-from time import monotonic
 from urllib.parse import urlparse
 
 from prepare import identifier, prepare, validate
 
 
-def serve(root, host, port, origin):
+def serve(root, host, port, origin, raw_cache_gb=4.0):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
+    # Full-CONUS HRRR messages shared by every job: other areas at a cached hour skip the download.
+    # Not served over HTTP; /data/ only answers 24-character case identifiers.
+    raw_cache = root / 'raw' if raw_cache_gb > 0 else None
+    raw_cache_bytes = int(raw_cache_gb * 1024**3)
     pool = ThreadPoolExecutor(max_workers=1)
     jobs = {}
     limits = {}
@@ -71,13 +74,11 @@ def serve(root, host, port, origin):
                     jobs[key] = {'id':key, 'status':'queued', 'message':'Waiting for the weather worker'}
                     response = dict(jobs[key])
                 def work():
-                    def progress(message):
-                        with lock: jobs[key].update(status='working', message=message)
+                    def progress(message, detail=None):
+                        with lock: jobs[key].update(status='working', message=message, progress=detail or {})
                     try:
-                        if initial:
-                            prepare(settings, root, progress, frames=1)
-                        else:
-                            prepare(settings, root, progress)
+                        prepare(settings, root, progress, frames=1 if initial else 3,
+                                raw_cache=raw_cache, raw_cache_bytes=raw_cache_bytes)
                         with lock: jobs[key].update(status='ready', manifest=f'data/{key}/manifest.json')
                     except Exception as error:
                         with lock: jobs[key].update(status='failed', message=str(error))
@@ -97,7 +98,9 @@ def serve(root, host, port, origin):
                 return self.reply(404, {'error':'Unknown endpoint'})
             if parts[2] not in ['manifest.json','state.bin']:
                 return self.reply(404, {'error':'Unknown file'})
-            target = root / parts[1] / parts[2]
+            self.send_file(root / parts[1] / parts[2])
+
+        def send_file(self, target):
             if not target.is_file():
                 return self.reply(404, {'error':'Weather is not ready'})
             self.send_response(200)
@@ -120,5 +123,7 @@ if __name__ == '__main__':
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--origin', default='http://localhost:5173')
+    parser.add_argument('--raw-cache-gb', type=float, default=4.0,
+                        help='Keep downloaded HRRR forecast hours up to this size for reuse; 0 disables')
     args = parser.parse_args()
-    serve(args.data, args.host, args.port, args.origin)
+    serve(args.data, args.host, args.port, args.origin, args.raw_cache_gb)

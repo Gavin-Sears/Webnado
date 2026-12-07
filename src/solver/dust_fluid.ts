@@ -99,7 +99,9 @@ export class DustFluid {
                 module: device.createShaderModule({
                     label: 'two-fluid dust dynamics',
                     code: processShaderRaw([commonSource.replaceAll('${velocityFormat}', 'rgba16float')
-                        .replace('override dustPhase: bool = false;', 'const dustPhase = true;'),
+                        .replace('override dustPhase: bool = false;', 'const dustPhase = true;')
+                        // Dust never reads the air's weather boundary, so its auto layouts omit that buffer.
+                        .replace('return weatherFaces[weatherFaceIndex(cell, axis)];', 'return 0.0;'),
                         transportSource, projectionSource, dustSource].join('\n'))
                 }),
                 pipelines: {}

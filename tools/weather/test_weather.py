@@ -64,7 +64,7 @@ class WeatherChecks(unittest.TestCase):
                     self.assertEqual(job['status'],'ready')
                     with urlopen(base+'/'+job['manifest']) as response:self.assertIn(b'state.bin',response.read())
                     with self.assertRaises(HTTPError):urlopen(base+'/data/../../requirements.txt')
-                    def prepared_fixture(settings, output, progress, *, frames=3):
+                    def prepared_fixture(settings, output, progress, *, frames=3, **cache_options):
                         progress('Preparing test fixture')
                         case=Path(output)/identifier(settings, frames=frames)
                         case.mkdir(exist_ok=True)

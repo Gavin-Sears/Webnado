@@ -64,6 +64,9 @@ struct StormParameters {
 @group(0) @binding(33) var airGradientZ: texture_3d<f32>;
 @group(0) @binding(36) var<storage, read_write> surfaceResidual: array<vec4f>;
 @group(0) @binding(37) var<storage, read_write> surfaceResidualOut: array<vec4f>;
+// Imported wind on the lateral boundary faces, filled once per step by fillWeatherFaces.
+// Reading it here keeps spatialState out of fieldFaceVelocity, which shaders inline many times.
+@group(0) @binding(38) var<storage, read> weatherFaces: array<f32>;
 
 const fluidBit = 64u;
 
@@ -243,17 +246,29 @@ fn spatialFrame(position: vec3f, frame: u32) -> SpatialState {
     return result;
 }
 
+// Boundary mass correction per frame: frames 0-3 in header record 2, a fifth in record 3's spare float.
+fn spatialCorrection(frame: u32) -> f32 {
+    if (frame < 4u) {
+        return atmosphere[${atmosphereSlices}u + 2u].air[frame];
+    }
+    return atmosphere[${atmosphereSlices}u + 3u].air.x;
+}
+
 fn spatialState(position: vec3f) -> SpatialState {
     let count = atmosphere[${atmosphereSlices}u].state.w;
     let timing = atmosphere[${atmosphereSlices}u + 2u].state;
     let time = clamp(timing.x / timing.y, 0.0, count - 1.0);
     let lower = u32(floor(time));
-    let a = spatialFrame(position, lower);
-    let b = spatialFrame(position, min(lower + 1u, u32(count) - 1u));
+    // One call site, so compilers emit the column search once rather than per frame.
+    var frames: array<SpatialState, 2>;
+    for (var index = 0u; index < 2u; index++) {
+        frames[index] = spatialFrame(position, min(lower + index, u32(count) - 1u));
+    }
+    let a = frames[0];
+    let b = frames[1];
     var wind = mix(a.wind, b.wind, fract(time));
     // Project the imported lateral flux onto the closed-top domain's mass constraint.
-    let corrections = atmosphere[${atmosphereSlices}u + 2u].air;
-    let correction = mix(corrections[lower], corrections[min(lower + 1u, u32(count) - 1u)], fract(time));
+    let correction = mix(spatialCorrection(lower), spatialCorrection(min(lower + 1u, u32(count) - 1u)), fract(time));
     if (position.x <= 0.0) { wind.x += correction; }
     if (position.x >= f32(gridDims.x)) { wind.x -= correction; }
     if (position.z <= 0.0) { wind.z += correction; }
@@ -288,6 +303,21 @@ fn spatialSurface(position: vec3f) -> vec4f {
     return result;
 }
 
+// Lateral faces only (axis 0 or 2, cell[axis] at 0 or gridDims[axis]).
+// Layout: x faces [side][y][z], then z faces [side][y][x].
+fn weatherFaceIndex(cell: vec3i, axis: i32) -> u32 {
+    let side = select(0u, 1u, cell[axis] != 0);
+    let dims = vec3u(gridDims);
+    if (axis == 0) {
+        return (side * dims.y + u32(cell.y)) * dims.z + u32(cell.z);
+    }
+    return 2u * dims.y * dims.z + (side * dims.y + u32(cell.y)) * dims.x + u32(cell.x);
+}
+
+fn weatherFaceWind(cell: vec3i, axis: i32) -> f32 {
+    return weatherFaces[weatherFaceIndex(cell, axis)];
+}
+
 fn fieldFaceVelocity(field: texture_3d<f32>, cell: vec3i, axis: i32) -> f32 {
     if (!faceOpen(cell, axis)) {
         return 0.0;
@@ -295,9 +325,7 @@ fn fieldFaceVelocity(field: texture_3d<f32>, cell: vec3i, axis: i32) -> f32 {
 
     if (!dustPhase && axis != 1 && (cell[axis] == 0 || cell[axis] == gridDims[axis])) {
         if (spatialWeather) {
-            var offset = vec3f(0.5);
-            offset[axis] = 0.0;
-            return spatialState(vec3f(cell) + offset).wind[axis];
+            return weatherFaceWind(cell, axis);
         }
         let wind = quantizeToF16(background(f32(cell.y) + 0.5).state.zw);
         return select(wind.x, wind.y, axis == 2);

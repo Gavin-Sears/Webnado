@@ -6,7 +6,7 @@ The solver consumes a prepared 3D weather manifest and binary, not raw GRIB2. HR
 
 GitHub Pages runs the browser application and serves files; it cannot run Python. The deployment workflow prepares the two cases in `tools/weather/cases.json` on a GitHub Actions runner, caches the packed results, and includes them in the Pages artifact. No large binary files need to enter Git history. The existing Pages environment must be enabled in repository settings. The workflow has not been triggered by this change.
 
-Visitors select **3D storm weather â†’ Prepared case â†’ Load prepared weather**. The app reloads with 3D weather shaders, FP32 state/velocity, the Deardorff preset, a flat comparison floor, and a following window. This loads initial weather and evolving lateral boundary conditions; the interior still evolves through the solver. Prepared cases retain the comparison floor heights used in the experiments. Preparation of new locations uses the native HRRR terrain height by default.
+Visitors choose a case under **Historical storms** in demo mode. It loads the first 3D snapshot and lets the WebGPU solver evolve it. The place-and-time picker uses the separate worker described below. The research controls still offer the vertical sounding and multiple-frame weather options.
 
 The catalog contains roughly 140 MiB for two cases. Pages currently allows a 1 GiB published site and has bandwidth limits; keep the catalog small. Dataset preparation downloads considerably more than the final packed files, needs at least 8 GiB of temporary free space, and may take several minutes per case. Temporary raw downloads are removed when a preparation job ends. A missing archive or failed preparation fails the deployment instead of publishing a broken HRRR option.
 
@@ -26,7 +26,7 @@ python tools/weather/export_hrrr.py --help
 python tools/weather/pack_hrrr.py --help
 ```
 
-The manifest records source URLs, forecast initialization/lead times, per-message checksums, units and conversions. The browser verifies the packed binary checksum before loading it. The current pipeline supports HRRR v4 CONUS cases from December 2020 onward, uses all 50 native levels and three consecutive forecasts from the same cycle, and retains ice input without evolving ice microphysics. Availability and coverage are checked during extraction. This is not a global weather importer.
+The manifest records source URLs, forecast initialization/lead times, per-message checksums, units and conversions. The browser verifies the packed binary checksum before loading it. The current pipeline supports HRRR v4 CONUS cases from December 2020 onward and uses all 50 native levels. It can prepare one snapshot for initialization or three consecutive forecasts from the same cycle for research playback. It retains ice input without evolving ice microphysics. Availability and coverage are checked during extraction.
 
 ## Arbitrary locations at runtime
 
@@ -36,13 +36,17 @@ For public visitors to request new coordinates and times, host a separate Python
 python tools/weather/service.py --data tools/weather/data --origin http://localhost:5173
 ```
 
-Set `VITE_WEATHER_API_URL=http://localhost:8080/` in local `.env`, then restart Vite. The **Prepare another area** controls appear only when this endpoint is configured. Enter coordinates, UTC model-cycle date/hour, and the first forecast lead. The worker extracts three forecast times, estimates the floor from source terrain, packs and caches the data, and the browser reloads when it is ready. Cached requests reuse prepared files.
+Set `VITE_WEATHER_API_URL=http://localhost:8080/` in local `.env`, then restart Vite. In the demo, select a place or coordinates and the local date and time, then click **Load weather**. The picker requests a one-hour HRRR forecast valid at the selected time. The worker extracts and caches one 3D frame. When it is ready, the demo reloads with the imported winds and clouds. Set `VITE_CESIUM_ION_TOKEN` to show terrain, aerial imagery, and buildings in the same view. The current HRRR importer covers the contiguous U.S. The research controls offer explicit model-cycle and forecast-lead selection.
+
+HRRR runs use higher-order advection by default. Add `advection=first-order` to the page URL to skip the correction kernels on GPUs that cannot compile or run them; this is less accurate and only meant as a fallback.
+
+HRRR stores every field for the whole continental U.S., so a new forecast hour downloads roughly 500 MB even though the crop is about 24 MB. The worker fetches back-to-back fields in one range request over 16 parallel connections and decodes on several processes while downloading. It keeps the downloaded fields in `<data>/raw`, so any other place at an hour already fetched only needs decoding (about 10 s). `--raw-cache-gb` caps that cache (default 4, about seven forecast hours; 0 disables it) and removes the least recently used hours first. Job status includes a `progress` object (`stage`, `fraction`, `bytes`, `totalBytes`, `fields`, `totalFields`) for the demo's loading screen.
 
 The HTTP contract is `POST /jobs`, `GET /jobs/<id>`, and `GET /data/<id>/manifest.json` / `state.bin`. Jobs are asynchronous, processed one at a time, and limited to four queued/running requests, six new jobs per client address per hour, and 20 cached cases. Failed jobs report an error rather than silently substituting a sounding. The service binds to localhost by default.
 
 For an external host, a Dockerfile is provided. Configure the real Pages origin, mount persistent `/data`, and run behind HTTPS plus an authenticated, rate-limited reverse proxy. CORS is not authentication. The worker trusts its direct client address; configure proxy-level limits for public use. The operator must remove unused cached case directories when the cache fills. This project worker is single-process; do not run several workers against the same cache. It is not a fully managed public weather service.
 
-Set the repository Actions variable `VITE_WEATHER_API_URL` to that HTTPS endpoint to enable custom requests in the Pages build. Leaving it empty keeps the site entirely static with its prepared cases. No external worker has been deployed as part of this change.
+For Railway, build from the repository root with `RAILWAY_DOCKERFILE_PATH=/tools/weather/Dockerfile`, mount a volume at `/data` with at least 8 GiB free for preparation, and point public networking at port `8080`. Override the start command to use `python weather/service.py --host 0.0.0.0 --data /data --origin https://YOUR-SITE-ORIGIN`. Set the repository Actions variable `VITE_WEATHER_API_URL` to the worker's HTTPS endpoint and rebuild the site. A build without this variable continues to serve prepared historical storms and shows custom 3D loading as unavailable.
 
 ## Checks and comparisons
 

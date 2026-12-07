@@ -1,6 +1,8 @@
 import type GUI from 'lil-gui';
 import type { WeatherData } from './noaa_loader';
+import { prepareInitialWeather, weatherApiEndpoint } from './weather_api';
 import { help } from '../ui/help';
+import { platform } from '../platform';
 
 // resolution: undefined uses the platform default
 export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane' | 'hurricane-hindcast',
@@ -8,10 +10,11 @@ export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane'
     // Start clean so settings from a different experiment cannot leak into a case.
     const url = new URL(location.pathname, location.origin);
     const current = new URLSearchParams(location.search);
-    for (const flag of ['profile', 'lab']) {
+    for (const flag of ['profile', 'lab', 'gpuTrace']) {
         if (current.has(flag)) url.searchParams.set(flag, '');
     }
     if (current.has('platform')) url.searchParams.set('platform', current.get('platform')!);
+    if (initial && current.get('advection') === 'first-order') url.searchParams.set('advection', 'first-order');
     const settings: Record<string, string | undefined> = mode === 'sounding'
         ? { res: resolution, domain: 'local' }
         : { case: mode, res: resolution, domain: 'storm-focus', precision: '32', state: '32', projection: 'anelastic', tke: 'deardorff' };
@@ -21,7 +24,8 @@ export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane'
     if (initial && (mode === 'hrrr' || mode === 'hurricane-hindcast')) {
         settings.weatherMode = 'initial';
         delete settings.follow;
-        if (mode === 'hrrr') settings.domain = 'supercell';
+        // The 64 km box holds whole storm systems; phones keep 32 km so their coarse grid stays at 500 m cells.
+        if (mode === 'hrrr') settings.domain = platform === 'phone' ? 'storm-focus' : 'supercell';
     }
     if (mode === 'elreno') {
         Object.assign(settings, { frame: 'bunkers', lift: '10', duration: '1200', state: '16', tke: 'legacy' });
@@ -157,8 +161,7 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
             weatherStatus.textContent = 'Enter a full HTTP or HTTPS weather manifest URL.';
         }
     } }, 'load').name('Load 3D weather URL');
-    const endpoint = import.meta.env.VITE_WEATHER_API_URL as string | undefined;
-    if (!endpoint) {
+    if (!weatherApiEndpoint) {
         help(hrrr, 'This static website has no HRRR preparation service connected. Use a prepared case above or a hosted manifest URL. Python preparation runs outside the browser.');
         return;
     }
@@ -170,27 +173,14 @@ export async function buildWeatherSelection(gui: GUI, weather: WeatherData) {
     hrrr.add(request, 'date').name('Cycle date (UTC)');
     hrrr.add(request, 'hour', 0, 23, 1).name('Cycle hour (UTC)');
     hrrr.add(request, 'forecast', 1, 16, 1).name('First forecast hour');
-    const api = new URL(endpoint.endsWith('/') ? endpoint : endpoint + '/', location.href);
     let busy = false;
     const prepare = hrrr.add({ prepare: async () => {
         if (busy) return;
         busy = true;
         prepare.disable();
         try {
-            weatherStatus.textContent = 'Requesting 3D weather…';
-            const response = await fetch(new URL('jobs', api), { method: 'POST',
-                headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, initial: true }) });
-            let job = await response.json();
-            if (!response.ok) throw new Error(job.error ?? 'Weather request failed');
-            while (job.status !== 'ready') {
-                if (job.status === 'failed') throw new Error(job.message);
-                weatherStatus.textContent = job.message ?? 'Preparing weather';
-                await new Promise(resolve => setTimeout(resolve, 2000));
-                const poll = await fetch(new URL(`jobs/${job.id}`, api));
-                job = await poll.json();
-                if (!poll.ok) throw new Error(job.error ?? 'Weather worker unavailable');
-            }
-            location.assign(experimentUrl('hrrr', state.resolution, new URL(job.manifest, api).href, true).href);
+            const manifest = await prepareInitialWeather(request, message => { weatherStatus.textContent = message; });
+            location.assign(experimentUrl('hrrr', state.resolution, manifest, true).href);
         } catch (error) {
             weatherStatus.textContent = error instanceof Error ? error.message : String(error);
         } finally {
