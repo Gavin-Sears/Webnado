@@ -1,13 +1,13 @@
 import * as THREE from 'three/webgpu';
 import { positionWorld, texture, uniform, vec2 } from 'three/tsl';
-import { activeProfile } from '../platform';
+import { settings } from '../platform';
 
 // Satellite imagery as one texture over the domain. ?imagery=0 turns it off.
 // A TSL color node, since ImageOverlayPlugin uses onBeforeCompile, which WebGPURenderer ignores
 export const drapeImagery = new URLSearchParams(location.search).get('imagery') !== '0';
 
 const ION_ASSET = 2;  // Bing Maps Aerial
-const TEXTURE_SIZE = activeProfile?.imageryPixels ?? 2048;
+const TEXTURE_SIZE = settings.imageryPixels;
 const COVERAGE = 1.5;  // of the domain size, so the edge fade has imagery
 
 export class DomainImagery {

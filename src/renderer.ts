@@ -1,7 +1,7 @@
 import { Profiler } from './profiler';
 import { Stage } from './stage/stage';
 import { constants } from './shaders/shaders';
-import { activeProfile } from './platform';
+import { settings } from './platform';
 
 export var canvas: HTMLCanvasElement;
 export var canvasFormat: GPUTextureFormat;
@@ -130,7 +130,7 @@ function traceGpuCreation(device: GPUDevice, trace: boolean) {
 let pendingSize: [number, number] | undefined;
 
 function observeSize(entries?: ResizeObserverEntry[]) {
-    const ratio = Math.min(window.devicePixelRatio, activeProfile?.maxPixelRatio ?? Infinity);
+    const ratio = Math.min(window.devicePixelRatio, settings.maxPixelRatio);
     // Chrome's mobile emulation reports this box in CSS pixels
     const exactSize = ratio === window.devicePixelRatio ? entries?.[entries.length - 1].devicePixelContentBoxSize?.[0] : undefined;
     const width = exactSize?.inlineSize ?? canvas.clientWidth * ratio;
@@ -230,7 +230,7 @@ export async function initWebGPU() {
         details.style.cssText = 'margin:0.8em;max-height:55vh;overflow:auto;color:#b0d7e4;font:14px monospace;white-space:pre-wrap';
         document.body.appendChild(details);
 
-        if (urlParams.get('case') === 'hrrr' && (urlParams.get('res') !== 'low' || activeProfile?.maxPixelRatio !== 1)) {
+        if (urlParams.get('case') === 'hrrr' && (urlParams.get('res') !== 'low' || settings.maxPixelRatio !== 1)) {
             const retryUrl = new URL(location.href);
             retryUrl.searchParams.set('res', 'low');
             retryUrl.searchParams.set('platform', 'phone');
@@ -321,7 +321,14 @@ export abstract class Renderer {
             this.framesDrawn++;
         } catch (error) {
             console.error(error);
-            showFatalError(`Rendering stopped: ${error}`, error);
+            // A lost device can surface here first, and its own report replaces this one
+            const lost = device.lost.then(() => true);
+            const waited = new Promise<boolean>(resolve => setTimeout(() => resolve(false), 500));
+            void Promise.race([lost, waited]).then(deviceLost => {
+                if (deviceLost) return;
+                const memory = gpuMemoryError ? ` (GPU memory: ${gpuMemoryError})` : '';
+                showFatalError(`Rendering stopped: ${error}${memory}`, error);
+            });
             return;
         }
 

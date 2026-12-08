@@ -1,7 +1,7 @@
 import { GUI } from 'lil-gui';
 
 import { device, profiler } from '../renderer';
-import { activeProfile } from '../platform';
+import { settings } from '../platform';
 import { constants, processShaderRaw } from '../shaders/shaders';
 import { Fields, PingPong } from '../stage/fields';
 import { WeatherData } from '../weather/noaa_loader';
@@ -52,7 +52,7 @@ function createDustStorage() {
     return { pressure, textures, divergenceView: views[0], forceView: views[1], gradientViews: views.slice(2) };
 }
 
-const dustAvailable = activeProfile?.dust ?? true;
+const dustAvailable = settings.dust;
 
 export class DustFluid {
     enabled = dustAvailable;
