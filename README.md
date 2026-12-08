@@ -12,9 +12,11 @@ We should have a looping video of a supercell/tornado/hurricane as seen within t
 A caption should also be underneath explaining what we are seeing
 -->
 
+![alt text](image19.gif)
+
 <!--
 VIDEO LINK
-Demo video link in case we cannot do live demo or user does not have WebGPU.
+Demo video link in case we cannot do live demo or user does not have WebGPU. This can wait for now since we have a GIF
 Example shown below:
 - [![Webnado demo video](img/video_thumbnail.png)](https://youtu.be/...)
 -->
