@@ -127,6 +127,27 @@ function traceGpuCreation(device: GPUDevice, trace: boolean) {
         d => `Render pipeline "${d.label ?? ''}" (vertex "${d.vertex.module.label}", fragment "${d.fragment?.module.label ?? 'none'}")`);
 }
 
+function writeMappedBuffers(device: GPUDevice) {
+    const createBuffer = device.createBuffer.bind(device);
+    const mappable = GPUBufferUsage.MAP_READ | GPUBufferUsage.MAP_WRITE;
+    device.createBuffer = (descriptor) => {
+        if (!descriptor.mappedAtCreation || descriptor.usage & mappable) {
+            return createBuffer(descriptor);
+        }
+        const buffer = createBuffer({ ...descriptor, mappedAtCreation: false, usage: descriptor.usage | GPUBufferUsage.COPY_DST });
+        const data = new ArrayBuffer(descriptor.size);
+        Object.assign(buffer, {
+            getMappedRange: () => data,
+            unmap: () => {
+                device.queue.writeBuffer(buffer, 0, data);
+                Reflect.deleteProperty(buffer, 'getMappedRange');
+                Reflect.deleteProperty(buffer, 'unmap');
+            }
+        });
+        return buffer;
+    };
+}
+
 let pendingSize: [number, number] | undefined;
 
 function observeSize(entries?: ResizeObserverEntry[]) {
@@ -201,6 +222,7 @@ export async function initWebGPU() {
     });
     const trace = urlParams.has('gpuTrace');
     traceGpuCreation(device, trace);
+    writeMappedBuffers(device);
     console.log("GPU limits", Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(GPUSupportedLimits.prototype))
         .filter(([, d]) => d.get).map(([name]) => [name, (device.limits as any)[name]])), "features", [...device.features]);
 
