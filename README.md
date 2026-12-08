@@ -279,7 +279,11 @@ The clouds are raymarched through the simulation grid every frame, in four passe
 
 Any device can try another profile using the URL parameter `platform`. For example, `?platform=phone` or `computer` will set the presets listed, and URL settings such as `?res` and `?quality` override the quality settings manually. There is also an unused `tablet` preset that currently functions the same as mobile.
 
-<!-- TODO: Add validation -->
+## Validation
+
+We take a real weather snapshot, lay it onto the solver's grid, and let the run go. Then we compare that forecast with something that was actually measured. The snapshot here is an hour from NOAA's HRRR model. It lives on a 3 km grid with 50 levels, so we interpolate it onto our cells and use that as the start. An hour later the center column can sit next to a radiosonde, a radar scan, or a surface report. Longer than an hour is a hard thing for this grid to hold, so the check below is one hour.
+
+**Omaha, 18:00 UTC 21 May 2026.** The start is the 17:00 UTC HRRR hour at 41.32 N, 96.37 W. One simulated hour later we set the column against the Omaha Valley balloon, WMO 72558, released at 17:10 UTC. Temperature stays within about a degree from the ground up to the top of the grid. Between 500 m and 2 km it is off by about 0.4 °C, and under 500 m by about 0.8 °C. Wind speed is off by about 0.5 m/s near the ground, about 1 m/s up to 2 km, and about 2 m/s above that. Direction is off by about 18° in the lowest layer and about 6° above 5 km. Only a few balloon points fall under 500 m, so that lowest bit is a thin sample.
 
 <!-- TODO: Add performance analysis -->
 
