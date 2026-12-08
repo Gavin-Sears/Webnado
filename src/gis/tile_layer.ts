@@ -6,7 +6,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
 import { constants } from '../shaders/shaders';
 import type { Site } from '../stage/stage';
-import { activeProfile } from '../platform';
+import { settings } from '../platform';
 
 // Load radius, as a multiple of the domain size
 const LOAD_MARGIN = 1.2;
@@ -35,7 +35,10 @@ export class TileLayer {
         onModel?: (scene: Object3D) => void
     ) {
         this.tiles = new TilesRenderer(url);
-        this.tiles.errorTarget = activeProfile?.tileErrorTarget ?? 8;
+        this.tiles.errorTarget = settings.tileErrorTarget;
+        this.tiles.lruCache.maxBytesSize = settings.tileCacheMB * 1024 * 1024;
+        this.tiles.lruCache.minBytesSize = 0.75 * this.tiles.lruCache.maxBytesSize;
+        this.tiles.loadSiblings = settings.loadSiblings;
         this.draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
         this.tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: this.draco }));
         const regions = new LoadRegionPlugin();

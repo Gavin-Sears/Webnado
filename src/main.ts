@@ -5,11 +5,11 @@ import { buildControls } from './ui/controls';
 import { buildDemoControls } from './ui/demo';
 import { labMode } from './mode';
 import { hideLoadingWhenReady, setLoadingMessage } from './ui/loading';
-import { activeProfile, platform } from './platform';
+import { platform, settings, usesPlatformProfile } from './platform';
 import { resumeLastSounding } from './ui/demo_state';
 
 async function start() {
-    console.log(`Platform: ${platform}`, activeProfile ? activeProfile : '(lab defaults)');
+    console.log(`Platform: ${usesPlatformProfile ? platform : 'lab'}`, settings);
     resumeLastSounding();
     await initWebGPU();
     setLoadingMessage('Preparing the weather');

@@ -2,7 +2,7 @@ import type GUI from 'lil-gui';
 import type { WeatherData } from './noaa_loader';
 import { prepareInitialWeather, weatherApiEndpoint } from './weather_api';
 import { help } from '../ui/help';
-import { platform } from '../platform';
+import { settings as platformSettings } from '../platform';
 
 // resolution: undefined uses the platform default
 export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane' | 'hurricane-hindcast',
@@ -24,8 +24,7 @@ export function experimentUrl(mode: 'hrrr' | 'elreno' | 'sounding' | 'hurricane'
     if (initial && (mode === 'hrrr' || mode === 'hurricane-hindcast')) {
         settings.weatherMode = 'initial';
         delete settings.follow;
-        // The 64 km box holds whole storm systems; phones keep 32 km so their coarse grid stays at 500 m cells.
-        if (mode === 'hrrr') settings.domain = platform === 'phone' ? 'storm-focus' : 'supercell';
+        if (mode === 'hrrr') settings.domain = platformSettings.snapshotDomain;
     }
     if (mode === 'elreno') {
         Object.assign(settings, { frame: 'bunkers', lift: '10', duration: '1200', state: '16', tke: 'legacy' });

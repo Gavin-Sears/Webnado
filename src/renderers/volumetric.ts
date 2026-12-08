@@ -7,7 +7,7 @@ import { Stage } from '../stage/stage';
 import { fillTestVolume } from './test_volume';
 import { help } from '../ui/help';
 import blueNoiseUrl from '../assets/blue_noise_64.png';
-import { activeProfile } from '../platform';
+import { settings } from '../platform';
 
 // Draws the clouds in fields.thermo over the Three.js scene. Each frame, draw() runs gis.render(camera),
 // solver.step(encoder), then three passes of its own:
@@ -184,8 +184,8 @@ export class VolumetricRenderer extends renderer.Renderer {
         const device = renderer.device;
 
         const requested = new URLSearchParams(window.location.search).get('quality') ?? '';
-        this.qualityName = Object.hasOwn(qualityPresets, requested) ? requested : activeProfile?.quality ?? 'medium';
-        this.multipleScattering.octaves = activeProfile?.scatteringOctaves ?? this.multipleScattering.octaves;
+        this.qualityName = Object.hasOwn(qualityPresets, requested) ? requested : settings.quality;
+        this.multipleScattering.octaves = settings.scatteringOctaves;
         this.quality = { ...qualityPresets[this.qualityName] };
 
         const vertex = { module: device.createShaderModule({ label: "fullscreen vert shader", code: shaders.fullscreenVertSrc }) };
